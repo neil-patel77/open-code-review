@@ -13,6 +13,8 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+
+	"github.com/alibaba/open-code-review/internal/redact"
 )
 
 // Global OTel providers. Set by Init, used via otel.GetTracerProvider() / otel.GetMeterProvider().
@@ -48,7 +50,7 @@ func Init(ctx context.Context) bool {
 		resource.WithHost(),
 	)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING: failed to create OTel resource: %v\n", err)
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: failed to create OTel resource: %v\n", err)
 		res = resource.Default()
 	}
 

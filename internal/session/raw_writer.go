@@ -15,6 +15,7 @@ import (
 
 	"github.com/alibaba/open-code-review/internal/llm"
 	"github.com/alibaba/open-code-review/internal/ocrhome"
+	"github.com/alibaba/open-code-review/internal/redact"
 )
 
 // rawSubDir is the subdirectory of ~/.opencodereview that holds the raw LLM
@@ -101,7 +102,7 @@ func (w *RawFileWriter) Write(rec llm.RawRecord) {
 // silent so a degraded sink cannot spam every subsequent record.
 func (w *RawFileWriter) warn(err error) {
 	w.warnOnce.Do(func() {
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING: raw logging failed, captures may be dropped: %v\n", err)
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: raw logging failed, captures may be dropped: %v\n", err)
 	})
 }
 

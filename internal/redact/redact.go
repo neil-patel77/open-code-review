@@ -18,6 +18,9 @@
 package redact
 
 import (
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -63,7 +66,7 @@ func codeMask(_, match string) string {
 
 // keyWords names credential-like fields. Kept in one place so the text and code
 // assignment rules cannot drift apart.
-const keyWords = `authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token|private[_-]?key`
+const keyWords = `authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token|private[_-]?key|encryption[_-]?key|secret[_-]?key(?:[_-]?base)?|password[_-]?hash|pwd|[_-]pass`
 
 // escapedQuoted matches a value whose quotes are backslash-escaped, as in JSON
 // nested inside a string. It must be tried before the bare-value form, which
@@ -74,14 +77,20 @@ const escapedQuoted = `\\+"[^"\r\n]*?\\+"`
 // which may prefix or suffix a keyword (DB_PASSWORD, AWS_SECRET_ACCESS_KEY,
 // dbPassword). Group 2 is the separator, including the closing quote of a
 // quoted JSON key.
-const assignKey = `\b([A-Za-z0-9_.\-]*(?:` + keyWords + `)(?:(?:[_-]?access)?[_-]?key)?)\b((?:\\*["'])?\s*(?:==|!=|:=|=|:)\s*)`
+const assignKey = `\b([A-Za-z0-9_.\-]*(?:` + keyWords + `)(?:(?:[_-]?access)?[_-]?key)?)\b((?:\\*["'])?\s*(?:==|!=|=>|:=|=|:)\s*)`
 
 var (
+	alnumRe     = regexp.MustCompile(`[A-Za-z0-9]`)
+	lowerWordRe = regexp.MustCompile(`^[a-z]+[,;]?$`)
+	portPathRe  = regexp.MustCompile(`^[^:/@]*:[0-9]+/`)
+	fileExtRe   = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|svg|webp|ico|zip|tgz|gz|tar|sh|service|timer|socket|js|ts|css|json|ya?ml|md|go|py)$`)
+	envLineRe   = regexp.MustCompile(`(?m)^([+\- ]?[ \t]*(?:export[ \t]+|-[ \t]+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|_PASS|PWD|SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|ENCRYPTION_KEY)=)([^\s"'$(){}\[\]*]+)([ \t\r]*)$`)
+	yamlLineRe  = regexp.MustCompile(`(?mi)^([+\- ]?[ \t]*[\w\-]*(?:password[_-]?hash|password|passwd|secret|api[_-]?key|token|pwd)(?:[_\-][\w\-]*)?:[ \t]+)([^\s"'$(){}\[\]|>&*.,;]+)([ \t\r]*(?:#.*)?)$`)
 	// privateKeyRe matches a PEM private key block, including its body.
 	privateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	// urlUserinfoRe matches credentials embedded in a URL (scheme://user:pass@host).
 	// Group 1 is the scheme, which is preserved.
-	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s:@]+(?::[^/\s@]+)?@`)
+	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)(?:[^/\s:@"']*:[^\s@"']+|[^/\s:@"']+)@`)
 	// authHeaderRe matches "Authorization: Bearer <token>" or "Authorization: Basic <token>"
 	// unconditionally so short tokens are not split by broadAssignRe into
 	// "Authorization: [REDACTED] <token>".
@@ -92,12 +101,12 @@ var (
 	// is left alone.
 	bearerRe = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=\-]+)`)
 	// tokenPrefixRe matches well-known credential formats by prefix.
-	tokenPrefixRe = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{35}|sk-(?:ant-|proj-)?[A-Za-z0-9\-_]{20,})\b`)
+	tokenPrefixRe = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{35}|sk-(?:ant-|proj-)?[A-Za-z0-9\-_]{20,}|sk_live_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_\-]{20,}|npm_[A-Za-z0-9]{36}|eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+)\b`)
 	// broadAssignRe matches "key = value" with a bare or quoted value (log lines).
-	broadAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"[^"]*"|'[^']*'|[^\s"']+)`)
+	broadAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s"']+)`)
 	// quotedAssignRe matches "key = \"value\"" (source code), so ordinary Go
 	// assignments such as `apiKey := os.Getenv("X")` are not misread.
-	quotedAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"[^"]*"|'[^']*')`)
+	quotedAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')`)
 	// emailRe matches an email address.
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	// ssnRe matches a US Social Security number.
@@ -116,6 +125,9 @@ func scrub(s string, m masker, code bool) string {
 	// then explicit token prefixes, then assignments, then PII.
 	s = replaceSub(privateKeyRe, s, func(subs []string) string { return m("private_key", subs[0]) })
 	s = replaceSub(urlUserinfoRe, s, func(subs []string) string {
+		if portPathRe.MatchString(subs[0][len(subs[1]):]) { // host:port/path@x, not credentials
+			return subs[0]
+		}
 		creds := subs[0][len(subs[1]) : len(subs[0])-1] // strip scheme and trailing '@'
 		return subs[1] + m("secret", creds) + "@"
 	})
@@ -134,10 +146,29 @@ func scrub(s string, m masker, code bool) string {
 		assignRe = quotedAssignRe
 	}
 	s = replaceSub(assignRe, s, func(subs []string) string {
+		if !worthMasking(subs[1], subs[2], subs[3]) {
+			return subs[0]
+		}
 		return subs[1] + subs[2] + maskValue(subs[3], m)
 	})
+	if code {
+		// Configuration files write secrets without quotes. Only whole lines in
+		// env or YAML shape are matched, so source expressions are left alone.
+		s = replaceSub(envLineRe, s, func(subs []string) string {
+			return subs[1] + m("secret", subs[2]) + subs[3]
+		})
+		s = replaceSub(yamlLineRe, s, func(subs []string) string {
+			if !strings.ContainsAny(subs[2], "0123456789") {
+				return subs[0]
+			}
+			return subs[1] + m("secret", subs[2]) + subs[3]
+		})
+	}
 	s = replaceSub(emailRe, s, func(subs []string) string {
 		if strings.HasPrefix(strings.ToLower(subs[0]), "git@") { // scp-style git remote, not PII
+			return subs[0]
+		}
+		if fileExtRe.MatchString(subs[0]) { // logo@2x.png, getty@tty1.service
 			return subs[0]
 		}
 		return m("email", subs[0])
@@ -150,6 +181,48 @@ func scrub(s string, m masker, code bool) string {
 		return m("card", subs[0])
 	})
 	return s
+}
+
+// Identifier masks only unmistakable credentials. It is for paths, branch names
+// and refs, which later runs compare byte for byte.
+func Identifier(s string) string {
+	s = replaceSub(urlUserinfoRe, s, func(subs []string) string { return subs[1] + textMask("secret", "") + "@" })
+	return tokenPrefixRe.ReplaceAllString(s, textMask("secret", ""))
+}
+
+// Writer masks everything written through it, one write at a time.
+func Writer(w io.Writer) io.Writer { return maskingWriter{w} }
+
+type maskingWriter struct{ w io.Writer }
+
+func (mw maskingWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(mw.w, Text(string(p))); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// Printf is fmt.Printf through the mask.
+func Printf(format string, args ...any) { fmt.Fprintf(Writer(os.Stdout), format, args...) }
+
+// Println is fmt.Println through the mask.
+func Println(args ...any) { fmt.Fprintln(Writer(os.Stdout), args...) }
+
+// worthMasking filters out matches that are ordinary code or prose: masking
+// those damages review text and withholds good suggestions.
+func worthMasking(key, sep, value string) bool {
+	quoted := strings.HasPrefix(value, `"`) || strings.HasPrefix(value, "'") || strings.HasPrefix(value, `\`)
+	inner := strings.Trim(value, `\"'`)
+	if strings.Contains(sep, "==") || strings.Contains(sep, "!=") {
+		return looksLikeCredential(inner)
+	}
+	if quoted {
+		if len(inner) < 4 || !alnumRe.MatchString(inner) {
+			return false
+		}
+		return !(strings.HasSuffix(strings.ToLower(key), "token") && lowerWordRe.MatchString(inner))
+	}
+	return !strings.Contains(inner, "(") && !lowerWordRe.MatchString(inner)
 }
 
 // maskValue masks an assignment value while keeping any enclosing quotes so

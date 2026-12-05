@@ -20,6 +20,7 @@ import (
 	"github.com/alibaba/open-code-review/internal/llm"
 	"github.com/alibaba/open-code-review/internal/mcp"
 	"github.com/alibaba/open-code-review/internal/model"
+	"github.com/alibaba/open-code-review/internal/redact"
 	"github.com/alibaba/open-code-review/internal/session"
 	"github.com/alibaba/open-code-review/internal/telemetry"
 	"github.com/alibaba/open-code-review/internal/tool"
@@ -297,7 +298,7 @@ func executeReviewContext(ctx context.Context, opts reviewOptions) (retErr error
 	if telemetry.IsEnabled() {
 		traceID = telemetry.TraceIDFromContext(ctx)
 		if !isMachineReadable(opts.outputFormat) {
-			fmt.Fprintf(os.Stderr, "[ocr] TraceID: %s\n", traceID)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] TraceID: %s\n", traceID)
 		}
 	}
 	startTime := time.Now()
@@ -312,7 +313,7 @@ func executeReviewContext(ctx context.Context, opts reviewOptions) (retErr error
 		report := execution.report(outcome.Analysis, outcome.AnalysisError)
 		resultProvider = &combinedResult{Agent: ag, report: report, reviewErr: runErr, reviewElapsed: outcome.ReviewElapsed}
 		if report.Status != "completed" {
-			fmt.Fprintf(os.Stderr, "[ocr] warning: analysis execution %s; see the Analysis diagnostics in the result\n", report.Status)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] warning: analysis execution %s; see the Analysis diagnostics in the result\n", report.Status)
 		}
 	} else {
 		comments, runErr = ag.Run(runCtx)
@@ -329,7 +330,7 @@ func executeReviewContext(ctx context.Context, opts reviewOptions) (retErr error
 		// the report is self-contradictory and must not be published at all
 		// (Freeze already returned nil). Retry reporting is observability only, so
 		// its invariant failure must not change the review's exit status.
-		fmt.Fprintf(os.Stderr, "[ocr] warning: freeze retry report: %v (retry report suppressed)\n", freezeErr)
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] warning: freeze retry report: %v (retry report suppressed)\n", freezeErr)
 	}
 
 	resultErr := reviewResultError(runErr, manifest)
@@ -337,8 +338,8 @@ func executeReviewContext(ctx context.Context, opts reviewOptions) (retErr error
 		resultErr = ctx.Err()
 	}
 	if resultErr != nil {
-		span.SetStatus(codes.Error, resultErr.Error())
-		span.RecordError(resultErr)
+		span.SetStatus(codes.Error, telemetry.Redacted(resultErr).Error())
+		span.RecordError(telemetry.Redacted(resultErr))
 	}
 
 	// A successfully constructed manifest is publishable even when execution or
@@ -369,9 +370,9 @@ func executeReviewContext(ctx context.Context, opts reviewOptions) (retErr error
 		emitFailureUsage(resultProvider, reviewDuration(resultProvider, startTime), opts.outputFormat, llmIdentity, failureReport)
 		if id := ag.SessionID(); id != "" {
 			if opts.analysis {
-				fmt.Fprintf(os.Stderr, "[ocr] Review session: %s (--analysis requires a fresh run)\n", id)
+				fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] Review session: %s (--analysis requires a fresh run)\n", id)
 			} else {
-				fmt.Fprintf(os.Stderr, "[ocr] Session: %s (retry with: --resume %s)\n", id, id)
+				fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] Session: %s (retry with: --resume %s)\n", id, id)
 			}
 		}
 		return errors.Join(resultErr, emitErr)
@@ -640,14 +641,14 @@ func initMCPClients(ctx context.Context, cfg *Config, tools *tool.Registry, repo
 
 		if isRemote {
 			if serverCfg.URL == "" {
-				fmt.Fprintf(os.Stderr, "[ocr] WARNING: remote MCP server %q has no URL configured, skipping\n", name)
+				fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: remote MCP server %q has no URL configured, skipping\n", name)
 				continue
 			}
 			initCtx, initCancel := context.WithTimeout(ctx, 30*time.Second)
 			mc, err := mcp.NewRemoteClient(initCtx, name, serverCfg.URL, serverCfg.Headers, version)
 			initCancel()
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "[ocr] WARNING: failed to connect to remote MCP server %q: %v\n", name, err)
+				fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: failed to connect to remote MCP server %q: %v\n", name, err)
 				continue
 			}
 			clients = append(clients, mc)
@@ -656,11 +657,11 @@ func initMCPClients(ctx context.Context, cfg *Config, tools *tool.Registry, repo
 		}
 
 		if serverCfg.Command == "" {
-			fmt.Fprintf(os.Stderr, "[ocr] WARNING: MCP server %q has no command configured, skipping\n", name)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: MCP server %q has no command configured, skipping\n", name)
 			continue
 		}
 		if serverCfg.Setup != "" {
-			fmt.Fprintf(os.Stderr, "[ocr] Running setup for MCP server %q: %s\n", name, serverCfg.Setup)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] Running setup for MCP server %q: %s\n", name, serverCfg.Setup)
 			setupCtx, setupCancel := context.WithTimeout(ctx, 5*time.Minute)
 			setupCmd := shellCommand(setupCtx, serverCfg.Setup)
 			setupCmd.Dir = repoDir
@@ -668,14 +669,14 @@ func initMCPClients(ctx context.Context, cfg *Config, tools *tool.Registry, repo
 			output, err := setupCmd.CombinedOutput()
 			setupCancel()
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "[ocr] ERROR: MCP server %q setup command failed.\n", name)
-				fmt.Fprintf(os.Stderr, "[ocr]   Command: %s\n", serverCfg.Setup)
-				fmt.Fprintf(os.Stderr, "[ocr]   Working directory: %s\n", repoDir)
-				fmt.Fprintf(os.Stderr, "[ocr]   Error: %v\n", err)
+				fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] ERROR: MCP server %q setup command failed.\n", name)
+				fmt.Fprintf(redact.Writer(os.Stderr), "[ocr]   Command: %s\n", serverCfg.Setup)
+				fmt.Fprintf(redact.Writer(os.Stderr), "[ocr]   Working directory: %s\n", repoDir)
+				fmt.Fprintf(redact.Writer(os.Stderr), "[ocr]   Error: %v\n", err)
 				if len(output) > 0 {
-					fmt.Fprintf(os.Stderr, "[ocr]   Output:\n%s\n", string(output))
+					fmt.Fprintf(redact.Writer(os.Stderr), "[ocr]   Output:\n%s\n", string(output))
 				}
-				fmt.Fprintf(os.Stderr, "[ocr]   Skipping MCP server %q — review will proceed without it.\n", name)
+				fmt.Fprintf(redact.Writer(os.Stderr), "[ocr]   Skipping MCP server %q — review will proceed without it.\n", name)
 				continue
 			}
 		}
@@ -684,7 +685,7 @@ func initMCPClients(ctx context.Context, cfg *Config, tools *tool.Registry, repo
 		mc, err := mcp.NewClient(initCtx, name, serverCfg.Command, serverCfg.Args, serverCfg.Env, repoDir, version)
 		initCancel()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[ocr] WARNING: failed to start MCP server %q: %v\n", name, err)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: failed to start MCP server %q: %v\n", name, err)
 			continue
 		}
 		clients = append(clients, mc)
@@ -699,7 +700,7 @@ var closeReviewMCPClients = func(clients []*mcp.Client) {
 	closeCtx, cancel := context.WithTimeout(context.Background(), mcp.CloseAllTimeout)
 	defer cancel()
 	if err := mcp.CloseAll(closeCtx, clients); err != nil {
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING: %v\n", err)
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: %v\n", err)
 	}
 }
 

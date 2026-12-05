@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/alibaba/open-code-review/internal/llm"
+	"github.com/alibaba/open-code-review/internal/redact"
 	"github.com/alibaba/open-code-review/internal/session"
 	"github.com/alibaba/open-code-review/internal/stdout"
 	"github.com/alibaba/open-code-review/internal/telemetry"
@@ -391,11 +392,11 @@ func (r *Runner) runMainTask(ctx context.Context, messages []llm.Message, taskKe
 			// deadline. See issue #2010.
 			consecutiveEmptyRounds++
 			if consecutiveEmptyRounds >= maxConsecutiveEmptyRounds {
-				fmt.Fprintf(stdout.Writer(), "[ocr] Too many empty retries for %s, stopping.\n", taskKey)
+				fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Too many empty retries for %s, stopping.\n", taskKey)
 				stop = StopEmptyRounds
 				break
 			}
-			fmt.Fprintf(stdout.Writer(), "[ocr] No tool calls parsed for %s, retrying...\n", taskKey)
+			fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] No tool calls parsed for %s, retrying...\n", taskKey)
 			var next []llm.Message
 			native := resp.Native()
 			reasoning := resp.ReasoningContent()
@@ -451,11 +452,11 @@ func (r *Runner) runMainTask(ctx context.Context, messages []llm.Message, taskKe
 		if !hasValidResult {
 			consecutiveEmptyRounds++
 			if consecutiveEmptyRounds >= maxConsecutiveEmptyRounds {
-				fmt.Fprintf(stdout.Writer(), "[ocr] Too many empty retries for %s, stopping.\n", taskKey)
+				fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Too many empty retries for %s, stopping.\n", taskKey)
 				stop = StopEmptyRounds
 				break
 			}
-			fmt.Fprintf(stdout.Writer(), "[ocr] No valid tool results for %s, retrying...\n", taskKey)
+			fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] No valid tool results for %s, retrying...\n", taskKey)
 		} else {
 			consecutiveEmptyRounds = 0
 		}
@@ -472,14 +473,14 @@ func (r *Runner) runMainTask(ctx context.Context, messages []llm.Message, taskKe
 	// model already declared done.
 	switch stop {
 	case StopCompression:
-		fmt.Fprintf(stdout.Writer(), "[ocr] Context compression exceeded threshold for %s, stopping.\n", taskKey)
+		fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Context compression exceeded threshold for %s, stopping.\n", taskKey)
 	case StopMaxRounds:
-		fmt.Fprintf(stdout.Writer(), "[ocr] Max tool requests reached for %s.\n", taskKey)
+		fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Max tool requests reached for %s.\n", taskKey)
 	case StopTokenBudget:
 		if _, limited := r.deps.LLMClient.(llm.FinalSubmissionClient); limited {
-			fmt.Fprintf(stdout.Writer(), "[ocr] Token budget reached for %s.\n", taskKey)
+			fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Token budget reached for %s.\n", taskKey)
 		} else {
-			fmt.Fprintf(stdout.Writer(), "[ocr] Token budget exceeded (used %d > budget %d) for %s.\n", r.TotalTokensUsed(), r.deps.MaxTokensBudget, taskKey)
+			fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Token budget exceeded (used %d > budget %d) for %s.\n", r.TotalTokensUsed(), r.deps.MaxTokensBudget, taskKey)
 		}
 	}
 	if stop == StopMaxRounds || stop == StopTokenBudget {
@@ -519,7 +520,7 @@ func (r *Runner) runGraceRound(ctx context.Context, messages []llm.Message, task
 	messages = append(messages, r.task.Grace.Messages...)
 
 	if ctx.Err() != nil {
-		fmt.Fprintf(stdout.Writer(), "[ocr] Grace round skipped for %s: context cancelled\n", taskKey)
+		fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Grace round skipped for %s: context cancelled\n", taskKey)
 		return false, stop, ctx.Err()
 	}
 
@@ -555,7 +556,7 @@ func (r *Runner) runGraceRound(ctx context.Context, messages []llm.Message, task
 		if errors.Is(err, llm.ErrTokenBudget) {
 			return false, StopTokenBudget, nil
 		}
-		fmt.Fprintf(stdout.Writer(), "[ocr] Grace round LLM error for %s: %v\n", taskKey, r.progressError(err))
+		fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Grace round LLM error for %s: %v\n", taskKey, r.progressError(err))
 		telemetry.RecordLLMRequest(ctx, r.deps.Model, duration, 0, "error")
 		return false, stop, fmt.Errorf("final submission: %w", err)
 	}
@@ -619,7 +620,7 @@ func (r *Runner) appendMessages(ctx context.Context, next []llm.Message, message
 		var err error
 		*messages, err = r.runCompression(ctx, *messages, taskKey)
 		if err != nil && !errors.Is(err, llm.ErrTokenBudget) {
-			fmt.Fprintf(stdout.Writer(), "[ocr] Memory compression failed: %v\n", r.progressError(err))
+			fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Memory compression failed: %v\n", r.progressError(err))
 		}
 		return err
 	}

@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/alibaba/open-code-review/internal/redact"
 	"github.com/alibaba/open-code-review/internal/stdout"
 )
 
@@ -31,7 +32,7 @@ func Event(ctx context.Context, name string, attrs ...attribute.KeyValue) {
 
 // Eventf is like Event but includes a message attribute.
 func Eventf(ctx context.Context, name string, msg string, attrs ...attribute.KeyValue) {
-	Event(ctx, name, append(attrs, attribute.String("message", msg))...)
+	Event(ctx, name, append(attrs, attribute.String("message", redact.Text(msg)))...)
 }
 
 // ErrorEvent emits an error event with error status.
@@ -40,6 +41,7 @@ func ErrorEvent(ctx context.Context, name string, err error, extraAttrs ...attri
 		return
 	}
 
+	err = redactedErr(err)
 	attrs := append(extraAttrs, attribute.String("error", err.Error()))
 	_, span := otel.GetTracerProvider().Tracer(serviceName).Start(ctx, "event."+name,
 		trace.WithAttributes(attrs...))
@@ -90,13 +92,13 @@ func PrintTraceSummary(s TraceSummary) {
 		if s.CacheReadTokens > 0 || s.CacheWriteTokens > 0 {
 			base += fmt.Sprintf(", cache(read: ~%d, write: ~%d)", s.CacheReadTokens, s.CacheWriteTokens)
 		}
-		fmt.Fprintf(stdout.Writer(), "%s, %s elapsed\n", base, elapsed)
+		fmt.Fprintf(redact.Writer(stdout.Writer()), "%s, %s elapsed\n", base, elapsed)
 	} else {
-		fmt.Fprintf(stdout.Writer(), "[ocr] Summary: %d file(s) reviewed, %d comment(s), ~%d token(s) used, %s elapsed\n",
+		fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Summary: %d file(s) reviewed, %d comment(s), ~%d token(s) used, %s elapsed\n",
 			s.FilesReviewed, s.CommentsGenerated, s.TotalTokens, elapsed)
 	}
 	if s.SessionID != "" {
-		fmt.Fprintf(stdout.Writer(), "[ocr] Session: %s\n", s.SessionID)
+		fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Session: %s\n", s.SessionID)
 	}
 }
 
@@ -106,22 +108,22 @@ func PrintTraceSummary(s TraceSummary) {
 func PrintToolCallStarted(toolName string, args map[string]any) {
 	summary := summarizeArgs(args)
 	if summary != "" {
-		fmt.Fprintf(stdout.Writer(), "[ocr]   ▶ %s %s\n", toolName, summary)
+		fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr]   ▶ %s %s\n", toolName, summary)
 	} else {
-		fmt.Fprintf(stdout.Writer(), "[ocr]   ▶ %s\n", toolName)
+		fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr]   ▶ %s\n", toolName)
 	}
 }
 
 // PrintToolCallFinished prints a line when a tool finishes successfully.
 // Example: [ocr]   ✔ file_read "internal/config/rules/loader.go" (12ms)
 func PrintToolCallFinished(toolName string, dur time.Duration) {
-	fmt.Fprintf(stdout.Writer(), "[ocr]   ✔ %s (%s)\n", toolName, FormatDuration(dur))
+	fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr]   ✔ %s (%s)\n", toolName, FormatDuration(dur))
 }
 
 // PrintToolCallError prints a line when a tool fails.
 // Example: [ocr]   ✘ file_read "internal/config/rules/loader.go" failed: permission denied
 func PrintToolCallError(toolName string, err error) {
-	fmt.Fprintf(stdout.ErrorWriter(), "[ocr]   ✘ %s failed: %v\n", toolName, err)
+	fmt.Fprintf(redact.Writer(stdout.ErrorWriter()), "[ocr]   ✘ %s failed: %v\n", toolName, err)
 }
 
 // summarizeArgs extracts a concise key=value summary from tool arguments for console display.

@@ -21,6 +21,7 @@ import (
 	"github.com/alibaba/open-code-review/internal/llm"
 	"github.com/alibaba/open-code-review/internal/llmloop"
 	"github.com/alibaba/open-code-review/internal/pathutil"
+	"github.com/alibaba/open-code-review/internal/redact"
 	"github.com/alibaba/open-code-review/internal/session"
 	"github.com/google/jsonschema-go/jsonschema"
 )
@@ -265,7 +266,7 @@ func (runner *Runner) Run(ctx context.Context) (Result, error) {
 	result.CitedObservationIDs = []string{}
 	if runner.analysis != nil {
 		result.CitedObservationIDs = citedObservations(runner.analysis.Markdown)
-		err = errors.Join(err, runner.writeArtifact("report.md", []byte(runner.analysis.Markdown)))
+		err = errors.Join(err, runner.writeArtifact("report.md", []byte(redact.Text(runner.analysis.Markdown))))
 	}
 	if err != nil {
 		result.Errors = append(result.Errors, FailureSummary(err))

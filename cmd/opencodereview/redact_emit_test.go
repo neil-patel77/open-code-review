@@ -81,21 +81,16 @@ func TestOutputJSONRedacts(t *testing.T) {
 	}
 }
 
-// SARIF message text and fix replacement content must both be redacted.
-func TestSarifResultsRedactMessageAndFix(t *testing.T) {
+// SARIF message text is masked, and a suggestion that carries a secret is not
+// offered as a fix: applying it would write the mask into the file.
+func TestSarifResultsRedactMessageAndWithholdFix(t *testing.T) {
 	results := sarifResults([]model.LlmComment{secretBearingComment()})
 	if len(results) != 1 {
 		t.Fatalf("want 1 result, got %d", len(results))
 	}
 	assertNoSecrets(t, results[0].Message.Text)
-	if len(results[0].Fixes) == 0 {
-		t.Fatal("expected a fix")
-	}
-	inserted := results[0].Fixes[0].ArtifactChanges[0].Replacements[0].InsertedContent.Text
-	assertNoSecrets(t, inserted)
-	// Same-length masking keeps the fix region and code shape intact.
-	if len(inserted) != len(secretBearingComment().SuggestionCode) {
-		t.Fatalf("inserted content length changed: %d", len(inserted))
+	if len(results[0].Fixes) != 0 {
+		t.Fatalf("expected no fix, got %+v", results[0].Fixes)
 	}
 }
 

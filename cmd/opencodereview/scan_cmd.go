@@ -14,6 +14,7 @@ import (
 
 	"github.com/alibaba/open-code-review/internal/config/template"
 	"github.com/alibaba/open-code-review/internal/llm"
+	"github.com/alibaba/open-code-review/internal/redact"
 	"github.com/alibaba/open-code-review/internal/reviewtask"
 	"github.com/alibaba/open-code-review/internal/scan"
 	"github.com/alibaba/open-code-review/internal/session"
@@ -239,17 +240,17 @@ func executeScanContext(ctx context.Context, opts scanOptions) (retErr error) {
 	if telemetry.IsEnabled() {
 		traceID = telemetry.TraceIDFromContext(ctx)
 		if !isMachineReadable(opts.outputFormat) {
-			fmt.Fprintf(os.Stderr, "[ocr] TraceID: %s\n", traceID)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] TraceID: %s\n", traceID)
 		}
 	}
 	startTime := time.Now()
 
 	comments, err := ag.Run(ctx)
 	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
+		span.SetStatus(codes.Error, telemetry.Redacted(err).Error())
+		span.RecordError(telemetry.Redacted(err))
 		if id := ag.SessionID(); id != "" {
-			fmt.Fprintf(os.Stderr, "[ocr] Session: %s (retry with: --resume %s)\n", id, id)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] Session: %s (retry with: --resume %s)\n", id, id)
 		}
 		return fmt.Errorf("scan failed: %w", err)
 	}

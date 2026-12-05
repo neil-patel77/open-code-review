@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alibaba/open-code-review/internal/llm"
+	"github.com/alibaba/open-code-review/internal/redact"
 	"github.com/alibaba/open-code-review/internal/telemetry"
 )
 
@@ -25,7 +26,7 @@ func run() int {
 	}
 
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprintf(redact.Writer(os.Stderr), "Error: %v\n", err)
 		return 1
 	}
 	return 0

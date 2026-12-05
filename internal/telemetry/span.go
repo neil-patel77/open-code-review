@@ -59,6 +59,7 @@ func TraceIDFromContext(ctx context.Context) string {
 // EndSpan ends the span and records error status if present.
 func EndSpan(span trace.Span, err error) {
 	if err != nil {
+		err = redactedErr(err)
 		span.SetStatus(codes.Error, err.Error())
 		span.RecordError(err)
 	}
@@ -72,7 +73,7 @@ func SetAttr(span trace.Span, key string, value interface{}) {
 	}
 	switch v := value.(type) {
 	case string:
-		span.SetAttributes(attribute.String(key, v))
+		span.SetAttributes(attribute.String(key, redact.Text(v)))
 	case int:
 		span.SetAttributes(attribute.Int64(key, int64(v)))
 	case int64:
@@ -133,10 +134,13 @@ func RecordLLMResult(span trace.Span, duration time.Duration, totalTokens int64,
 	}
 }
 
+// Redacted is redactedErr for callers that record errors on spans themselves.
 // redactedErr returns an error whose message has secrets and PII masked, for
 // use in span attributes, status descriptions and recorded exceptions. Span data
 // is exported off-machine, so the raw provider/tool error text must not travel
 // with it. A nil error stays nil.
+func Redacted(err error) error { return redactedErr(err) }
+
 func redactedErr(err error) error {
 	if err == nil {
 		return nil
@@ -148,7 +152,7 @@ func redactedErr(err error) error {
 func AnyToAttr(k string, v interface{}) attribute.KeyValue {
 	switch val := v.(type) {
 	case string:
-		return attribute.String(k, val)
+		return attribute.String(k, redact.Text(val))
 	case int:
 		return attribute.Int64(k, int64(val))
 	case int64:
@@ -158,6 +162,6 @@ func AnyToAttr(k string, v interface{}) attribute.KeyValue {
 	case float64:
 		return attribute.Float64(k, val)
 	default:
-		return attribute.String(k, fmt.Sprintf("%v", v))
+		return attribute.String(k, redact.Text(fmt.Sprintf("%v", v)))
 	}
 }

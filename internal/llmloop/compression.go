@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alibaba/open-code-review/internal/llm"
+	"github.com/alibaba/open-code-review/internal/redact"
 	"github.com/alibaba/open-code-review/internal/session"
 	"github.com/alibaba/open-code-review/internal/stdout"
 	"github.com/yuin/goldmark"
@@ -408,7 +409,7 @@ func (r *Runner) triggerAsyncCompression(ctx context.Context, st *compressionSta
 			// pendingJob under the lock, so cancelled jobs fail the ownership
 			// check above and die silently). Abandon the job rather than
 			// applying a truncated/unmodified snapshot over live messages.
-			fmt.Fprintf(stdout.Writer(), "[ocr] Memory compression failed: %v\n", r.progressError(err))
+			fmt.Fprintf(redact.Writer(stdout.Writer()), "[ocr] Memory compression failed: %v\n", r.progressError(err))
 			st.pendingJob = nil
 			close(job.done)
 			return

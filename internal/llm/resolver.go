@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/alibaba/open-code-review/internal/redact"
 )
 
 // ResolvedEndpoint holds the resolved LLM endpoint configuration.
@@ -448,7 +450,7 @@ func tryProviderConfig(cfg configFile, modelOverride string, callerContext conte
 		// Static api_key always wins. Warn (don't error) if a command is also set,
 		// so a config that keeps api_key_cmd as a deliberate fallback still works.
 		if apiKeyCmd != "" {
-			fmt.Fprintf(os.Stderr, "[ocr] WARNING: provider %q has both api_key and api_key_cmd set; using the static api_key\n", cfg.Provider)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: provider %q has both api_key and api_key_cmd set; using the static api_key\n", cfg.Provider)
 		}
 	case apiKeyCmd == "" && isPreset && preset.EnvVar != "":
 		// Env var is the last resort: only when neither api_key nor api_key_cmd
@@ -549,7 +551,7 @@ func tryProviderConfig(cfg configFile, modelOverride string, callerContext conte
 				)
 			}
 			if isPreset {
-				fmt.Fprintf(os.Stderr, "[ocr] WARNING: model %q is not in the suggested models for provider %q; the provider will validate it\n", modelOverride, cfg.Provider)
+				fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: model %q is not in the suggested models for provider %q; the provider will validate it\n", modelOverride, cfg.Provider)
 			}
 		}
 		model = modelOverride
@@ -656,7 +658,7 @@ func tryLegacyLlmConfig(cfg configFile, modelOverride string) (ResolvedEndpoint,
 	// Static auth_token always wins; warn if a command is also set. The command
 	// itself runs only just before returning, after the validation below.
 	if token != "" && tokenCmd != "" {
-		fmt.Fprintln(os.Stderr, "[ocr] WARNING: llm config has both auth_token and auth_token_cmd set; using the static auth_token")
+		fmt.Fprintln(redact.Writer(os.Stderr), "[ocr] WARNING: llm config has both auth_token and auth_token_cmd set; using the static auth_token")
 	}
 
 	// llm.protocol (normalized) wins over use_anthropic when set.

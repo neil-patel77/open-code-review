@@ -42,7 +42,7 @@ func inCommentSeverityOrder[T any](comments []model.LlmComment, findings []T) []
 
 func outputText(comments []model.LlmComment) {
 	if len(comments) == 0 {
-		fmt.Println("No comments generated. Looks good to me.")
+		redact.Println("No comments generated. Looks good to me.")
 		return
 	}
 	for _, c := range comments {
@@ -217,7 +217,7 @@ func outputTextWithWarnings(comments []model.LlmComment, warnings []agent.AgentW
 		if isSubtaskErrorType(w.Type) {
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING [%s] %s: %s\n", w.Type, sanitizeTerminal(w.File), redact.Text(sanitizeTerminal(w.Message)))
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING [%s] %s: %s\n", w.Type, sanitizeTerminal(w.File), redact.Text(sanitizeTerminal(w.Message)))
 	}
 }
 
@@ -851,16 +851,16 @@ func emitFailureUsage(ag ResultProvider, duration time.Duration, outputFormat st
 		_ = enc.Encode(out)
 		return
 	}
-	fmt.Fprintf(os.Stderr, "[ocr] usage on failure: %d file(s), %d input + %d output = %d total tokens, %d tool calls",
+	fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] usage on failure: %d file(s), %d input + %d output = %d total tokens, %d tool calls",
 		ag.FilesReviewed(), ag.TotalInputTokens(), ag.TotalOutputTokens(), ag.TotalTokensUsed(),
 		toolTotal)
 	if toolCallSummary.Failure > 0 {
-		fmt.Fprintf(os.Stderr, ", %d failed", toolCallSummary.Failure)
+		fmt.Fprintf(redact.Writer(os.Stderr), ", %d failed", toolCallSummary.Failure)
 	}
-	fmt.Fprintf(os.Stderr, ", elapsed %s, budget_exceeded=%v",
+	fmt.Fprintf(redact.Writer(os.Stderr), ", elapsed %s, budget_exceeded=%v",
 		duration.Round(time.Second).String(), budgetExceeded)
 	if id := ag.SessionID(); id != "" {
-		fmt.Fprintf(os.Stderr, ", session %s", id)
+		fmt.Fprintf(redact.Writer(os.Stderr), ", session %s", id)
 	}
 	fmt.Fprintln(os.Stderr)
 	// Text mode has no structured envelope, so the report follows the usage

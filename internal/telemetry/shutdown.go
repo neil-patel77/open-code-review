@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"time"
+
+	"github.com/alibaba/open-code-review/internal/redact"
 )
 
 // Shutdown flushes and shuts down all initialized providers.
@@ -40,6 +42,6 @@ func ShutdownWithTimeout(ctx context.Context, timeout time.Duration) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := Shutdown(cctx); err != nil {
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING: telemetry shutdown error: %v\n", err)
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: telemetry shutdown error: %v\n", err)
 	}
 }

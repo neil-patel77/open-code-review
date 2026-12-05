@@ -33,7 +33,11 @@ type LlmComment struct {
 func (c LlmComment) Redacted() LlmComment {
 	c.Content = redact.Text(c.Content)
 	c.Thinking = redact.Text(c.Thinking)
-	c.SuggestionCode = redact.Code(c.SuggestionCode)
+	if redact.Code(c.SuggestionCode) != c.SuggestionCode {
+		// Applying a masked suggestion would write asterisks into the code.
+		c.SuggestionCode = ""
+		c.Content += "\n(Suggested code withheld because it appears to contain a secret.)"
+	}
 	c.ExistingCode = redact.Code(c.ExistingCode)
 	return c
 }

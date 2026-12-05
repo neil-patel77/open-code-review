@@ -13,6 +13,7 @@ import (
 
 	"github.com/alibaba/open-code-review/internal/agent"
 	"github.com/alibaba/open-code-review/internal/model"
+	"github.com/alibaba/open-code-review/internal/redact"
 	"github.com/alibaba/open-code-review/internal/session"
 )
 
@@ -335,7 +336,7 @@ func sarifInvocationFromRun(warnings []agent.AgentWarning, manifest *session.Run
 		}
 		notif := sarifNotification{
 			Level:   "warning",
-			Message: sarifMessage{Text: w.Message},
+			Message: sarifMessage{Text: redact.Text(w.Message)},
 		}
 		inv.ToolExecutionNotifications = append(inv.ToolExecutionNotifications, notif)
 	}

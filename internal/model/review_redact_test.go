@@ -50,16 +50,16 @@ func TestLlmCommentRedactedDoesNotMutate(t *testing.T) {
 	}
 }
 
-// Code fields keep their length so SARIF fix regions and column offsets stay
-// valid after redaction.
+// Existing code keeps its length so column offsets stay valid. A suggestion
+// that needed masking is dropped.
 func TestLlmCommentRedactedCodePreservesLength(t *testing.T) {
 	c := LlmComment{
 		SuggestionCode: `password := "hunter2"`,
 		ExistingCode:   `token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"`,
 	}
 	got := c.Redacted()
-	if len(got.SuggestionCode) != len(c.SuggestionCode) {
-		t.Fatalf("suggestion_code length changed: %d -> %d", len(c.SuggestionCode), len(got.SuggestionCode))
+	if got.SuggestionCode != "" {
+		t.Fatalf("suggestion_code = %q, want withheld", got.SuggestionCode)
 	}
 	if len(got.ExistingCode) != len(c.ExistingCode) {
 		t.Fatalf("existing_code length changed: %d -> %d", len(c.ExistingCode), len(got.ExistingCode))

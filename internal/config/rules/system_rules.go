@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/alibaba/open-code-review/internal/ocrhome"
+	"github.com/alibaba/open-code-review/internal/redact"
 	"github.com/bmatcuk/doublestar/v4"
 
 	"github.com/alibaba/open-code-review/internal/gitcmd"
@@ -423,7 +424,7 @@ func loadProjectRule(repoDir string) (*ProjectRule, error) {
 		return nil, fmt.Errorf("resolve project rule %s: %w", path, err)
 	}
 	if !pathutil.WithinBase(confineRoot, resolved) {
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING: project rule file escapes repo dir: %s\n", path)
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: project rule file escapes repo dir: %s\n", path)
 		return nil, nil
 	}
 
@@ -593,7 +594,7 @@ func resolveRuleEntries(entries []ProjectRuleEntry, repoDir string, confineRoot 
 func tryReadRuleFile(rule string, repoDir string, confineRoot string) *string {
 	if repoDir == "" {
 		if !filepath.IsAbs(rule) {
-			fmt.Fprintf(os.Stderr, "[ocr] WARNING: cannot resolve relative rule path %q without a repo dir\n", rule)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: cannot resolve relative rule path %q without a repo dir\n", rule)
 			return nil
 		}
 	}
@@ -603,9 +604,9 @@ func tryReadRuleFile(rule string, repoDir string, confineRoot string) *string {
 			return &content
 		}
 		if os.IsNotExist(err) {
-			fmt.Fprintf(os.Stderr, "[ocr] WARNING: rule file not found: %s\n", rule)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: rule file not found: %s\n", rule)
 		} else {
-			fmt.Fprintf(os.Stderr, "[ocr] WARNING: cannot read rule file %s: %v\n", rule, err)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: cannot read rule file %s: %v\n", rule, err)
 		}
 		return nil
 	}
@@ -614,7 +615,7 @@ func tryReadRuleFile(rule string, repoDir string, confineRoot string) *string {
 	resolved := filepath.Clean(filepath.Join(repoDir, rule))
 	cleanRepo := filepath.Clean(repoDir)
 	if !strings.HasPrefix(resolved, cleanRepo+string(os.PathSeparator)) {
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING: rule file path escapes repo dir: %s\n", rule)
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: rule file path escapes repo dir: %s\n", rule)
 		return nil
 	}
 
@@ -623,9 +624,9 @@ func tryReadRuleFile(rule string, repoDir string, confineRoot string) *string {
 		return &content
 	}
 	if os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING: rule file not found: %s\n", rule)
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: rule file not found: %s\n", rule)
 	} else {
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING: cannot read rule file %s: %v\n", resolved, err)
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: cannot read rule file %s: %v\n", resolved, err)
 	}
 	return nil
 }

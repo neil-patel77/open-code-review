@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -167,7 +168,7 @@ func (jw *jsonlWriter) closeLockLocked() {
 func (jw *jsonlWriter) writeRecordLocked(rec map[string]any) {
 	data, err := marshalRedactedRecord(rec)
 	if err != nil {
-		fmt.Printf("[ocr session] failed to marshal record: %v\n", err)
+		redact.Printf("[ocr session] failed to marshal record: %v\n", err)
 		return
 	}
 	jw.writer.Write(data)
@@ -260,9 +261,16 @@ func writeRedactedJSON(dec *json.Decoder, buf *bytes.Buffer, key string) error {
 			return fmt.Errorf("marshal session record: unexpected delimiter %q", t)
 		}
 	case string:
-		if isCodeField(key) {
+		switch {
+		case isIdentifierField(key):
+			writeJSONString(buf, redact.Identifier(t))
+		case credentialFieldRe.MatchString(key) && t != "":
+			writeJSONString(buf, "[REDACTED:secret]")
+		case key == "suggestion_code" && redact.Code(t) != t:
+			writeJSONString(buf, "") // a masked suggestion must never be applied as a fix
+		case isCodeField(key):
 			writeJSONString(buf, redact.Code(t))
-		} else {
+		default:
 			writeJSONString(buf, redact.Text(t))
 		}
 	case json.Number:
@@ -286,6 +294,19 @@ func writeRedactedJSON(dec *json.Decoder, buf *bytes.Buffer, key string) error {
 func writeJSONString(buf *bytes.Buffer, s string) {
 	b, _ := json.Marshal(s)
 	buf.Write(b)
+}
+
+var credentialFieldRe = regexp.MustCompile(`(?i)^(password|passwd|secret|api_?key|access_?token|refresh_?token|client_?secret|private_?key|authorization)$`)
+
+// isIdentifierField reports whether a field names a file or ref. Resume matches
+// these exactly, so only unmistakable credentials are masked in them.
+func isIdentifierField(key string) bool {
+	switch key {
+	case "filePath", "file_path", "path", "old_path", "new_path", "paths", "scanPaths", "cwd", "repoDir",
+		"repository", "gitBranch", "diffFrom", "diffTo", "diffCommit", "requested_from", "requested_head":
+		return true
+	}
+	return false
 }
 
 // isCodeField reports whether a session field holds source code. Those use the

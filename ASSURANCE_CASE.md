@@ -65,7 +65,7 @@ OCR is a CLI tool that:
 | T5 | Man-in-the-middle on API communication | 2 | Go's `net/http` enforces TLS 1.2+ with full certificate verification by default; `InsecureSkipVerify` is never set |
 | T6 | Malicious LLM response | 2 | JSON schema validation on response structure; line number bounds checking against actual diff ranges |
 | T7 | Dependency vulnerabilities | All | `govulncheck` runs in CI; Dependabot monitors for updates; `go.sum` provides integrity verification |
-| T8 | Secrets or PII in review output, session files, or telemetry | 1, 3 | Every outbound copy is masked by `internal/redact` before it leaves the process: terminal, JSON, SARIF, session JSONL, HTML export, and span attributes. Session files stay readable but the masked value is replaced by `[REDACTED:<type>]` (or a same-length mask in code fields) |
+| T8 | Secrets or PII in review output, session files, or telemetry | 1, 3 | **Partial.** `internal/redact` masks common credential and PII patterns on the main output paths. It does not catch every secret, and the LLM request is not masked |
 
 ### Credential sources
 
@@ -79,18 +79,17 @@ API keys are never hardcoded in the binary. They may be supplied at runtime from
 
 ### Review content at rest and on display
 
-Repository content — diffs, full-file scans, model prompts and responses, and tool output — can itself contain credentials or personal data. `internal/redact` masks high-confidence shapes (URL userinfo, `Bearer`/`Basic` values, credential assignments, well-known token prefixes such as `ghp_`/`AKIA`/`sk-`, PEM private keys, email addresses, US SSNs, and Luhn-valid card numbers) at every point data leaves the process:
+Repository content (diffs, full-file scans, model prompts and responses, tool output) can contain credentials or personal data. `internal/redact` masks **common patterns** on these paths: terminal, JSON and SARIF output, progress and error messages, session JSONL files (and the HTML export built from them), the analysis report, and telemetry error text and string attributes.
 
-| Outlet | Applied in | Form |
-|--------|-----------|------|
-| Terminal, markdown | `renderComment` (`cmd/opencodereview/output.go`) | `[REDACTED:<type>]` |
-| `--format json` (what the GitHub Action reads) | `outputJSON` / `outputJSONWithWarnings` | comments, project summary, analysis, warnings, tool failures, retry report |
-| SARIF | `sarifResults` (`cmd/opencodereview/sarif.go`) | message text and fix replacement content |
-| Session JSONL (`~/.opencodereview/sessions/…`) | `marshalRedactedRecord` (`internal/session/persist.go`) | every string value, structurally |
-| HTML export / viewer | reads the redacted session JSONL | same as the file |
-| Telemetry spans | `redactedErr` (`internal/telemetry/span.go`) | error attributes, status, recorded exceptions |
+This reduces exposure. It is not a guarantee, and must not be relied on to keep secrets out of anything:
 
-In-memory analysis is never mutated: the model still sees the real code (necessary to review it), and only the copies that are written, exported or displayed are masked. Masking is deterministic, so SARIF fingerprints stay stable across runs. Source-snippet fields keep their length (masking every byte with `*`) so SARIF fix regions and diff alignment remain valid. This is a masking floor, not a substitute for not collecting data: it catches well-known credential and PII shapes, not arbitrary high-entropy strings that appear without a credential-like key or prefix.
+- Matching is by pattern. Secrets with no recognisable name, prefix or shape pass through.
+- Requests to the LLM provider are not masked.
+- Not masked: the opt-in raw LLM log, analysis `observations.jsonl`, comment `path`, `category` and `severity`, and output from configuration commands.
+- File paths and git refs are masked only for URL credentials and known token prefixes, so that resume keeps working.
+- A suggested fix that would need masking is withheld rather than altered.
+
+Masking is deterministic, so SARIF fingerprints do not change between runs for the same input. Code fields are masked one `*` per character.
 
 ## Secure Design Principles
 

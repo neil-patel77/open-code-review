@@ -374,7 +374,7 @@ func bindRawWriter(holder *llm.RawHolder, repoDir string, sess *session.SessionH
 	}
 	w, err := session.NewRawFileWriter(repoDir, sess.SessionID)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING: raw logging disabled for this run: %v\n", err)
+		fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: raw logging disabled for this run: %v\n", err)
 		return func() {}
 	}
 	holder.Set(w)
@@ -384,7 +384,7 @@ func bindRawWriter(holder *llm.RawHolder, repoDir string, sess *session.SessionH
 		// guarantee depends on defer registration order.
 		holder.Set(nil)
 		if err := w.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "[ocr] WARNING: close raw file: %v\n", err)
+			fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] WARNING: close raw file: %v\n", err)
 		}
 	}
 }
@@ -809,7 +809,7 @@ func (w *lazyFileWriter) Close() error {
 		return w.closeErr
 	}
 	w.tempPath = ""
-	fmt.Fprintf(os.Stderr, "[ocr] Results written to %s\n", w.path)
+	fmt.Fprintf(redact.Writer(os.Stderr), "[ocr] Results written to %s\n", w.path)
 	return nil
 }
 
