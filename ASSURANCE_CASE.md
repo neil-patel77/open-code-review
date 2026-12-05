@@ -81,7 +81,7 @@ API keys are never hardcoded in the binary. They may be supplied at runtime from
 
 Repository content (diffs, full-file scans, model prompts and responses, tool output) can contain credentials or personal data. `internal/redact` masks **common patterns** on these paths: terminal, JSON and SARIF output, progress and error messages, session JSONL files (and the HTML export built from them), the analysis report, and telemetry error text and string attributes.
 
-Logs and messages are masked more aggressively than source code, where over-masking would damage suggestions. Some progress, error and telemetry call sites are not routed through the mask.
+Logs and messages are masked more aggressively than source code, where over-masking would damage suggestions. In source snippets, unquoted values are masked only in env-file lines (capital names, no spaces around `=`) and YAML-style lines, so an unquoted `password = value` in code is left as written. Some progress, error and telemetry call sites are not routed through the mask.
 
 This reduces exposure. It is not a guarantee, and must not be relied on to keep secrets out of anything:
 

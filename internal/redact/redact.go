@@ -84,12 +84,15 @@ var (
 	lowerWordRe = regexp.MustCompile(`^[a-z]+$`)
 	portPathRe  = regexp.MustCompile(`^(?:localhost|[\w\-]*\.[\w.\-]*):[0-9]+/`)
 	fileExtRe   = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|svg|webp|ico|zip|tgz|gz|tar|sh|service|timer|socket|js|ts|css|json|ya?ml|md|go|py)$`)
-	envLineRe   = regexp.MustCompile(`(?mi)^([+\- ]?[ \t]*(?:export[ \t]+|-[ \t]+)?([A-Z0-9_]*(?:PASSWORD|PASSWD|_PASS|PWD|SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|ENCRYPTION_KEY))[ \t]*=[ \t]*)([^\s"'` + "`" + `$(){}\[\]*,;.=]+)([ \t\r]*(?:#.*)?)$`)
-	yamlLineRe  = regexp.MustCompile(`(?mi)^([+\- ]?[ \t]*([\w\-]*(?:password|passwd|secret|api[_-]?key|token|pwd)[\w\-]*):[ \t]+)([^\s"'` + "`" + `$(){}\[\]|>&*.,;]+)([ \t\r]*(?:#.*)?)$`)
+	envLineRe   = regexp.MustCompile(`(?m)^([+\- ]?[ \t]*(?:export[ \t]+|-[ \t]+)?([A-Z0-9_]*(?:PASSWORD|PASSWD|_PASS|PWD|SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|ENCRYPTION_KEY))=)([^\s"'` + "`" + `$(){}\[\]*,;.=]+)([ \t\r]*(?:#.*)?)$`)
+	yamlLineRe  = regexp.MustCompile(`(?mi)^([+\- ]?[ \t]*([\w\-]*(?:password[_-]?hash|password|passwd|secret[_-]?key|secret|access[_-]?key|api[_-]?key|token|pwd)(?:[_\-][\w\-]*)?):[ \t]+)([^\s"'` + "`" + `$(){}\[\]|>&*.,;]+)([ \t\r]*(?:#.*)?)$`)
 	// benignKeyRe names settings that mention a credential but do not hold one.
-	benignKeyRe = regexp.MustCompile(`(?i)(?:^max[_-]|[_-](?:ttl|length|len|header|min|max|expiry|timeout|file|path|url|name|type)$)`)
+	benignKeyRe = regexp.MustCompile(`(?i)(?:^max[_-]|[_-](?:ttl|length|len|header|min|max|expiry|timeout|file|path|url|name|type)$|secret(?:name|ref)$|^id-token$)`)
 	typeWordRe  = regexp.MustCompile(`^(?:string|str|String|int|bool|boolean|bytes|none|None|nil|null|undefined|true|false|[A-Z][a-z]+(?:[A-Z][a-z]+)*)$`)
-	uuidRe      = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	// plainValueRe matches values that are references or settings, not secrets:
+	// camelCase or snake_case identifiers, file paths and workflow keywords.
+	plainValueRe = regexp.MustCompile(`^(?:[a-z]+(?:[A-Z][a-z0-9]*)+|[a-z]+(?:_[a-z]+)+|/.*|inherit|write|read|value)$`)
+	uuidRe       = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 	// privateKeyRe matches a PEM private key block, including its body.
 	privateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	// urlUserinfoRe matches credentials embedded in a URL (scheme://user:pass@host).
@@ -163,7 +166,7 @@ func scrub(s string, m masker, code bool) string {
 		for _, re := range []*regexp.Regexp{envLineRe, yamlLineRe} {
 			s = replaceSub(re, s, func(subs []string) string {
 				key, value := subs[2], subs[3]
-				if benignKeyRe.MatchString(key) || typeWordRe.MatchString(value) || strings.EqualFold(key, value) {
+				if benignKeyRe.MatchString(key) || typeWordRe.MatchString(value) || plainValueRe.MatchString(value) || strings.EqualFold(key, value) {
 					return subs[0]
 				}
 				return subs[1] + m("secret", value) + subs[4]

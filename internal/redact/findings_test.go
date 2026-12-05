@@ -78,7 +78,7 @@ func TestFreeTextMasksPlainLookingPasswords(t *testing.T) {
 
 func TestCodeUnquotedAndBenignNames(t *testing.T) {
 	for _, in := range []string{
-		"db_password=synthhunter", "password=synthhunter", "DB_PASSWORD = synthhunter", "pwd=synthhunter",
+		"export DB_PASSWORD=synthhunter", "- SMTP_PASSWORD=synthhunter",
 		"DB_PASSWORD=synthhunter # note", "  password: synthhunter", "password := `synthhunter`",
 		`if password == "synthhunter" {`, "DB_PASSWORD=123456",
 	} {
@@ -101,5 +101,31 @@ func TestUUIDIsNotACard(t *testing.T) {
 	id := "ocr review --resume 41111111-1111-1111-abcd-000000000000"
 	if got := Text(id); got != id {
 		t.Errorf("Text = %q", got)
+	}
+}
+
+// Source assignments and workflow settings must not cost a reviewer the
+// suggested fix.
+func TestOrdinaryAssignmentsKeepSuggestions(t *testing.T) {
+	for _, in := range []string{
+		"token = nextToken", "token = lexer", "pwd = cwd", "secret = value", "token = next_token",
+		"password = hashed", "secret=secret_value", "password: hashedPassword", "password: userPassword",
+		"  id-token: write", "    secrets: inherit", "secretName: my-app-tls", "  secretRef: app-creds",
+		"passwd: /etc/passwd", "tokenizer: cl100k_base", "passwordPolicy: strict",
+	} {
+		if got := Code(in); got != in {
+			t.Errorf("Code(%q) = %q", in, got)
+		}
+	}
+}
+
+// Accepted trade-off: source snippets leave these alone, messages still hide them.
+func TestFreeTextStillMasksWhatCodeLeaves(t *testing.T) {
+	for _, in := range []string{
+		"db_password=synthhunter", "password=synthhunter", "DB_PASSWORD = synthhunter", "pwd=synthhunter",
+	} {
+		if got := Text(in); strings.Contains(got, "synthhunter") {
+			t.Errorf("Text(%q) leaked: %q", in, got)
+		}
 	}
 }
