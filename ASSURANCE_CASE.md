@@ -65,6 +65,7 @@ OCR is a CLI tool that:
 | T5 | Man-in-the-middle on API communication | 2 | Go's `net/http` enforces TLS 1.2+ with full certificate verification by default; `InsecureSkipVerify` is never set |
 | T6 | Malicious LLM response | 2 | JSON schema validation on response structure; line number bounds checking against actual diff ranges |
 | T7 | Dependency vulnerabilities | All | `govulncheck` runs in CI; Dependabot monitors for updates; `go.sum` provides integrity verification |
+| T8 | Secrets or PII in review output, session files, or telemetry | 1, 3 | Every outbound copy is masked by `internal/redact` before it leaves the process: terminal, JSON, SARIF, session JSONL, HTML export, and span attributes. Session files stay readable but the masked value is replaced by `[REDACTED:<type>]` (or a same-length mask in code fields) |
 
 ### Credential sources
 
@@ -75,6 +76,21 @@ API keys are never hardcoded in the binary. They may be supplied at runtime from
 3. Optional persistence in the user config file (`~/.opencodereview/config.json`) as `api_key` or `auth_token`. `ocr config set` and interactive provider setup write this file in plaintext; `saveConfig` (`cmd/opencodereview/provider_cmd.go`) creates new config files with mode `0600` and tightens existing config files to `0600` before persisting credentials.
 
 `ocr config set` masks `api_key`/`auth_token` when echoing the value. Sensitive request headers are redacted in raw logs. Keys are not written to review output files.
+
+### Review content at rest and on display
+
+Repository content — diffs, full-file scans, model prompts and responses, and tool output — can itself contain credentials or personal data. `internal/redact` masks high-confidence shapes (URL userinfo, `Bearer`/`Basic` values, credential assignments, well-known token prefixes such as `ghp_`/`AKIA`/`sk-`, PEM private keys, email addresses, US SSNs, and Luhn-valid card numbers) at every point data leaves the process:
+
+| Outlet | Applied in | Form |
+|--------|-----------|------|
+| Terminal, markdown | `renderComment` (`cmd/opencodereview/output.go`) | `[REDACTED:<type>]` |
+| `--format json` (what the GitHub Action reads) | `outputJSON` / `outputJSONWithWarnings` | comments, project summary, analysis, warnings, tool failures, retry report |
+| SARIF | `sarifResults` (`cmd/opencodereview/sarif.go`) | message text and fix replacement content |
+| Session JSONL (`~/.opencodereview/sessions/…`) | `marshalRedactedRecord` (`internal/session/persist.go`) | every string value, structurally |
+| HTML export / viewer | reads the redacted session JSONL | same as the file |
+| Telemetry spans | `redactedErr` (`internal/telemetry/span.go`) | error attributes, status, recorded exceptions |
+
+In-memory analysis is never mutated: the model still sees the real code (necessary to review it), and only the copies that are written, exported or displayed are masked. Masking is deterministic, so SARIF fingerprints stay stable across runs. Source-snippet fields keep their length (masking every byte with `*`) so SARIF fix regions and diff alignment remain valid. This is a masking floor, not a substitute for not collecting data: it catches well-known credential and PII shapes, not arbitrary high-entropy strings that appear without a credential-like key or prefix.
 
 ## Secure Design Principles
 

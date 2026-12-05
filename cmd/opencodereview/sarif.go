@@ -197,7 +197,7 @@ func sarifResults(comments []model.LlmComment) []sarifResult {
 	// Track occurrence counts per base fingerprint to disambiguate duplicates.
 	seen := make(map[string]int, len(comments))
 	for _, c := range comments {
-		r := sarifResultFromComment(c)
+		r := sarifResultFromComment(c.Redacted())
 		// Disambiguate duplicate fingerprints by appending an occurrence index.
 		baseFP := r.PartialFingerprints[sarifFingerprintKey]
 		count := seen[baseFP]

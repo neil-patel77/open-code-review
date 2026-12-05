@@ -683,8 +683,8 @@ func TestSanitizeReasonStripsSecrets(t *testing.T) {
 			if strings.Contains(got, tc.secret) {
 				t.Fatalf("secret %q leaked in %q", tc.secret, got)
 			}
-			if !strings.Contains(got, "[REDACTED]") {
-				t.Fatalf("expected [REDACTED] marker in %q", got)
+			if !strings.Contains(got, "[REDACTED:") {
+				t.Fatalf("expected [REDACTED:...] marker in %q", got)
 			}
 		})
 	}
@@ -781,7 +781,7 @@ func TestSanitizeReasonControlByteInTokenDoesNotLeakTail(t *testing.T) {
 	if strings.Contains(got, "BBB") {
 		t.Fatalf("secret tail leaked past control byte: %q", got)
 	}
-	if !strings.Contains(got, "[REDACTED]") {
+	if !strings.Contains(got, "[REDACTED:") {
 		t.Fatalf("expected redaction marker: %q", got)
 	}
 }
@@ -792,7 +792,7 @@ func TestSanitizeReasonQuotedValue(t *testing.T) {
 	if strings.Contains(got, "a b c") {
 		t.Fatalf("quoted secret leaked: %q", got)
 	}
-	if !strings.Contains(got, "[REDACTED]") {
+	if !strings.Contains(got, "[REDACTED:") {
 		t.Fatalf("expected redaction marker: %q", got)
 	}
 }

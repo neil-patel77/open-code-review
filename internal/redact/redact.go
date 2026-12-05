@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 alibaba/open-code-review Contributors
+
+// Package redact masks high-confidence secrets and personally identifiable
+// information (PII) at the boundaries where OCR emits or persists data:
+// terminal/SARIF/JSON output, GitHub comments (via the JSON the Action reads),
+// session persistence, and telemetry.
+//
+// It is a masking floor, not a detector of last resort: callers should still
+// avoid placing data they cannot confirm is safe into these paths. Two rendering
+// styles are provided on purpose:
+//
+//   - Text replaces a match with a typed marker ([REDACTED:secret]), which is
+//     readable in logs and failure reasons.
+//   - Code replaces each rune of a match with '*' (keeping newlines), preserving
+//     length, column offsets and diff alignment for source snippets and SARIF
+//     regions.
+package redact
+
+import (
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+// Text masks secrets and PII in free text (log lines, failure reasons,
+// telemetry error strings) with a typed [REDACTED:type] marker.
+func Text(s string) string { return scrub(s, textMask, false) }
+
+// Code masks secrets and PII in source snippets, preserving rune length (and
+// newlines) so column offsets and diff alignment stay valid.
+func Code(s string) string { return scrub(s, codeMask, true) }
+
+// Path drops directory structure, returning only the base name so caller or
+// tenant names embedded in an absolute path do not reach telemetry. An empty
+// path yields an empty string.
+func Path(p string) string {
+	if p == "" {
+		return ""
+	}
+	return filepath.Base(p)
+}
+
+// masker renders one matched span. kind is the PII/secret category ("secret",
+// "email", "ssn", "card", "private_key"); match is the full matched text.
+type masker func(kind, match string) string
+
+func textMask(kind, _ string) string { return "[REDACTED:" + kind + "]" }
+
+func codeMask(_, match string) string {
+	var b strings.Builder
+	b.Grow(len(match))
+	for _, r := range match {
+		if r == '\n' {
+			b.WriteRune(r)
+			continue
+		}
+		b.WriteRune('*')
+	}
+	return b.String()
+}
+
+// keyWords names credential-like fields. Kept in one place so the text and code
+// assignment rules cannot drift apart.
+const keyWords = `authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token|private[_-]?key`
+
+// escapedQuoted matches a value whose quotes are backslash-escaped, as in JSON
+// nested inside a string. It must be tried before the bare-value form, which
+// would otherwise stop at the first quote and leave the value behind.
+const escapedQuoted = `\\+"[^"\r\n]*?\\+"`
+
+// assignKey matches the left side of an assignment. Group 1 is the whole name,
+// which may prefix or suffix a keyword (DB_PASSWORD, AWS_SECRET_ACCESS_KEY,
+// dbPassword). Group 2 is the separator, including the closing quote of a
+// quoted JSON key.
+const assignKey = `\b([A-Za-z0-9_.\-]*(?:` + keyWords + `)(?:(?:[_-]?access)?[_-]?key)?)\b((?:\\*["'])?\s*(?:==|!=|:=|=|:)\s*)`
+
+var (
+	// privateKeyRe matches a PEM private key block, including its body.
+	privateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	// urlUserinfoRe matches credentials embedded in a URL (scheme://user:pass@host).
+	// Group 1 is the scheme, which is preserved.
+	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s:@]+(?::[^/\s@]+)?@`)
+	// authHeaderRe matches "Authorization: Bearer <token>" or "Authorization: Basic <token>"
+	// unconditionally so short tokens are not split by broadAssignRe into
+	// "Authorization: [REDACTED] <token>".
+	authHeaderRe = regexp.MustCompile(`(?i)\b(authorization)\b(\s*[:=]\s*)((?:bearer|basic)\s+[A-Za-z0-9._~+/=\-]+)`)
+	// bearerRe matches "Bearer <token>" / "Basic <token>". Group 1 is the token;
+	// the whole match is masked only when the token looks like a credential
+	// (digits, symbols, or mixed case), so prose such as "basic authentication"
+	// is left alone.
+	bearerRe = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=\-]+)`)
+	// tokenPrefixRe matches well-known credential formats by prefix.
+	tokenPrefixRe = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{35}|sk-(?:ant-|proj-)?[A-Za-z0-9\-_]{20,})\b`)
+	// broadAssignRe matches "key = value" with a bare or quoted value (log lines).
+	broadAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"[^"]*"|'[^']*'|[^\s"']+)`)
+	// quotedAssignRe matches "key = \"value\"" (source code), so ordinary Go
+	// assignments such as `apiKey := os.Getenv("X")` are not misread.
+	quotedAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"[^"]*"|'[^']*')`)
+	// emailRe matches an email address.
+	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	// ssnRe matches a US Social Security number.
+	ssnRe = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
+	// cardRe matches a candidate payment-card number (13-19 digits, optional
+	// single space/dash separators); candidates are confirmed with Luhn.
+	cardRe = regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`)
+)
+
+func scrub(s string, m masker, code bool) string {
+	if s == "" {
+		return s
+	}
+	// Order matters: private keys first (they may contain anything), then URL
+	// credentials and Bearer/Basic so the assignment rule cannot split a token,
+	// then explicit token prefixes, then assignments, then PII.
+	s = replaceSub(privateKeyRe, s, func(subs []string) string { return m("private_key", subs[0]) })
+	s = replaceSub(urlUserinfoRe, s, func(subs []string) string {
+		creds := subs[0][len(subs[1]) : len(subs[0])-1] // strip scheme and trailing '@'
+		return subs[1] + m("secret", creds) + "@"
+	})
+	s = replaceSub(authHeaderRe, s, func(subs []string) string {
+		return subs[1] + subs[2] + m("secret", subs[3])
+	})
+	s = replaceSub(bearerRe, s, func(subs []string) string {
+		if !looksLikeCredential(subs[1]) {
+			return subs[0]
+		}
+		return m("secret", subs[0])
+	})
+	s = replaceSub(tokenPrefixRe, s, func(subs []string) string { return m("secret", subs[0]) })
+	assignRe := broadAssignRe
+	if code {
+		assignRe = quotedAssignRe
+	}
+	s = replaceSub(assignRe, s, func(subs []string) string {
+		return subs[1] + subs[2] + maskValue(subs[3], m)
+	})
+	s = replaceSub(emailRe, s, func(subs []string) string {
+		if strings.HasPrefix(strings.ToLower(subs[0]), "git@") { // scp-style git remote, not PII
+			return subs[0]
+		}
+		return m("email", subs[0])
+	})
+	s = replaceSub(ssnRe, s, func(subs []string) string { return m("ssn", subs[0]) })
+	s = replaceSub(cardRe, s, func(subs []string) string {
+		if !luhnValid(digitsOnly(subs[0])) {
+			return subs[0]
+		}
+		return m("card", subs[0])
+	})
+	return s
+}
+
+// maskValue masks an assignment value while keeping any enclosing quotes so
+// source syntax survives. Quoted values have only their inner text masked.
+func maskValue(value string, m masker) string {
+	if strings.HasPrefix(value, `\`) && strings.HasSuffix(value, `"`) {
+		start := strings.IndexByte(value, '"') + 1
+		end := len(strings.TrimRight(value[:len(value)-1], `\`))
+		if start > 0 && end >= start {
+			return value[:start] + m("secret", value[start:end]) + value[end:]
+		}
+	}
+	if len(value) >= 2 {
+		q := value[0]
+		if (q == '"' || q == '\'') && value[len(value)-1] == q {
+			return string(q) + m("secret", value[1:len(value)-1]) + string(q)
+		}
+	}
+	return m("secret", value)
+}
+
+// replaceSub rewrites every match using build, which receives subs[0] as the
+// full match and subs[1..] as capture groups (empty when unmatched).
+func replaceSub(re *regexp.Regexp, s string, build func(subs []string) string) string {
+	idx := re.FindAllStringSubmatchIndex(s, -1)
+	if len(idx) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, match := range idx {
+		b.WriteString(s[last:match[0]])
+		subs := make([]string, len(match)/2)
+		for g := 0; g < len(subs); g++ {
+			if match[2*g] >= 0 {
+				subs[g] = s[match[2*g]:match[2*g+1]]
+			}
+		}
+		b.WriteString(build(subs))
+		last = match[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// looksLikeCredential reports whether t is likely a credential rather than an
+// ordinary word, so "basic authentication" is not mistaken for "Basic <token>".
+func looksLikeCredential(t string) bool {
+	if utf8.RuneCountInString(t) < 8 {
+		return false
+	}
+	var upper, lower, digit, symbol bool
+	for _, r := range t {
+		switch {
+		case r >= '0' && r <= '9':
+			digit = true
+		case r >= 'a' && r <= 'z':
+			lower = true
+		case r >= 'A' && r <= 'Z':
+			upper = true
+		default:
+			symbol = true
+		}
+	}
+	return digit || symbol || (upper && lower)
+}
+
+func digitsOnly(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// luhnValid reports whether the digit string passes the Luhn checksum.
+func luhnValid(s string) bool {
+	if len(s) < 13 {
+		return false
+	}
+	sum := 0
+	alt := false
+	for i := len(s) - 1; i >= 0; i-- {
+		d := int(s[i] - '0')
+		if d < 0 || d > 9 {
+			return false
+		}
+		if alt {
+			d *= 2
+			if d > 9 {
+				d -= 9
+			}
+		}
+		sum += d
+		alt = !alt
+	}
+	return sum%10 == 0
+}

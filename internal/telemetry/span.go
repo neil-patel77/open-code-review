@@ -5,6 +5,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/alibaba/open-code-review/internal/redact"
 )
 
 func getTracer() trace.Tracer {
@@ -96,6 +99,7 @@ func RecordToolResult(span trace.Span, toolName string, durationMs int64, err er
 	}
 	SetAttr(span, "tool.duration_ms", durationMs)
 	if err != nil {
+		err = redactedErr(err)
 		SetAttr(span, "tool.status", "error")
 		SetAttr(span, "tool.error", err.Error())
 		span.SetStatus(codes.Error, err.Error())
@@ -119,6 +123,7 @@ func RecordLLMResult(span trace.Span, duration time.Duration, totalTokens int64,
 	SetAttr(span, "llm.duration_ms", duration.Milliseconds())
 	SetAttr(span, "llm.total_tokens", totalTokens)
 	if err != nil {
+		err = redactedErr(err)
 		SetAttr(span, "llm.status", "error")
 		SetAttr(span, "llm.error", err.Error())
 		span.SetStatus(codes.Error, err.Error())
@@ -126,6 +131,17 @@ func RecordLLMResult(span trace.Span, duration time.Duration, totalTokens int64,
 	} else {
 		SetAttr(span, "llm.status", "ok")
 	}
+}
+
+// redactedErr returns an error whose message has secrets and PII masked, for
+// use in span attributes, status descriptions and recorded exceptions. Span data
+// is exported off-machine, so the raw provider/tool error text must not travel
+// with it. A nil error stays nil.
+func redactedErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(redact.Text(err.Error()))
 }
 
 // AnyToAttr converts an arbitrary value to an OTel attribute.KeyValue.

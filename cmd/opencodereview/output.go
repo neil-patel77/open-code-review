@@ -15,10 +15,12 @@ import (
 	"unicode"
 
 	"github.com/alibaba/open-code-review/internal/agent"
+	"github.com/alibaba/open-code-review/internal/behaviortask"
 	"github.com/alibaba/open-code-review/internal/diff"
 	"github.com/alibaba/open-code-review/internal/llm"
 	"github.com/alibaba/open-code-review/internal/llmloop"
 	"github.com/alibaba/open-code-review/internal/model"
+	"github.com/alibaba/open-code-review/internal/redact"
 	"github.com/alibaba/open-code-review/internal/reviewtask"
 	"github.com/alibaba/open-code-review/internal/session"
 	"github.com/alibaba/open-code-review/internal/suggestdiff"
@@ -97,6 +99,100 @@ func hasReviewLimitWarning(warnings []agent.AgentWarning) bool {
 	return false
 }
 
+// redactWarningsForOutput returns a redacted copy of warnings headed for JSON
+// or the terminal. Diagnostic text often quotes provider errors, which can carry
+// credentials or PII, so it crosses the same boundary as comment content.
+func redactWarningsForOutput(warnings []agent.AgentWarning) []agent.AgentWarning {
+	if warnings == nil {
+		return nil
+	}
+	out := make([]agent.AgentWarning, len(warnings))
+	for i, w := range warnings {
+		w.File = redact.Text(w.File)
+		w.Message = redact.Text(w.Message)
+		out[i] = w
+	}
+	return out
+}
+
+// redactToolFailuresForOutput masks the raw LLM tool-call arguments and error
+// strings that reach --format json.
+func redactToolFailuresForOutput(failures []llmloop.ToolFailureDetail) []llmloop.ToolFailureDetail {
+	if failures == nil {
+		return nil
+	}
+	out := make([]llmloop.ToolFailureDetail, len(failures))
+	for i, f := range failures {
+		f.FilePath = redact.Text(f.FilePath)
+		f.Arguments = redact.Text(f.Arguments)
+		f.Error = redact.Text(f.Error)
+		out[i] = f
+	}
+	return out
+}
+
+// redactReportForOutput returns a copy of the analysis report with the free-text
+// fields that can carry source excerpts or provider errors masked. The original
+// report is never mutated: the session keeps the real values.
+func redactReportForOutput(r *workflow.Report) *workflow.Report {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	if r.Errors != nil {
+		c.Errors = make([]string, len(r.Errors))
+		for i, e := range r.Errors {
+			c.Errors[i] = redact.Text(e)
+		}
+	}
+	c.Warnings = redactWarningsForOutput(r.Warnings)
+	if r.ToolFailures != nil {
+		c.ToolFailures = make([]llmloop.ToolFailureDetail, len(r.ToolFailures))
+		for i, f := range r.ToolFailures {
+			f.FilePath = redact.Text(f.FilePath)
+			f.Arguments = redact.Text(f.Arguments)
+			f.Error = redact.Text(f.Error)
+			c.ToolFailures[i] = f
+		}
+	}
+	c.DeclaredCompletion = redact.Text(r.DeclaredCompletion)
+	c.StopReason = redact.Text(r.StopReason)
+	c.SubmissionStatus = redact.Text(r.SubmissionStatus)
+	c.Markdown = redact.Text(r.Markdown)
+	c.Comparison.Repository = redact.Text(r.Comparison.Repository)
+	c.Comparison.Old = redact.Text(r.Comparison.Old)
+	c.Comparison.Head = redact.Text(r.Comparison.Head)
+	if r.Scope != nil {
+		c.Scope = make([]behaviortask.Change, len(r.Scope))
+		for i, ch := range r.Scope {
+			ch.OldPath = redact.Text(ch.OldPath)
+			ch.NewPath = redact.Text(ch.NewPath)
+			ch.ExcludedReason = redact.Text(ch.ExcludedReason)
+			c.Scope[i] = ch
+		}
+	}
+	return &c
+}
+
+// redactRetryReportForOutput returns a copy of the retry report with the fields
+// that can carry a path or endpoint masked. The attempt records hold no raw
+// error text, only a classified ErrorClass, so there is nothing else to scrub.
+func redactRetryReportForOutput(r *llm.RetryReport) *llm.RetryReport {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	if r.Requests != nil {
+		c.Requests = make([]llm.RequestReport, len(r.Requests))
+		for i, req := range r.Requests {
+			req.Provider = redact.Text(req.Provider)
+			req.FilePath = redact.Text(req.FilePath)
+			c.Requests[i] = req
+		}
+	}
+	return &c
+}
+
 func outputTextWithWarnings(comments []model.LlmComment, warnings []agent.AgentWarning, manifest *session.RunManifest, out io.Writer) {
 	if manifest != nil {
 		fmt.Fprintln(out, manifestMessage(manifest, len(comments)))
@@ -121,11 +217,14 @@ func outputTextWithWarnings(comments []model.LlmComment, warnings []agent.AgentW
 		if isSubtaskErrorType(w.Type) {
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "[ocr] WARNING [%s] %s: %s\n", w.Type, sanitizeTerminal(w.File), sanitizeTerminal(w.Message))
+		fmt.Fprintf(os.Stderr, "[ocr] WARNING [%s] %s: %s\n", w.Type, sanitizeTerminal(w.File), redact.Text(sanitizeTerminal(w.Message)))
 	}
 }
 
 func renderComment(comment model.LlmComment, out io.Writer) {
+	// Redact first: renderComment is the terminal exit boundary, and diff lines
+	// are derived from the comment's code fields.
+	comment = comment.Redacted()
 	lines := buildDiffLines(comment)
 	if len(lines) == 0 && comment.Content == "" {
 		return
@@ -379,7 +478,7 @@ func outputJSON(comments []model.LlmComment) error {
 	out := jsonOutput{
 		Status:    "success",
 		ToolCalls: newJSONToolCalls(nil, nil),
-		Comments:  comments,
+		Comments:  model.RedactComments(comments),
 	}
 	if len(comments) == 0 {
 		out.Message = "No comments generated. Looks good to me."
@@ -395,12 +494,12 @@ func outputJSONWithWarnings(comments []model.LlmComment, warnings []agent.AgentW
 	traceID string, resumeInfo *agent.ResumeInfo, sessionID string,
 	manifest *session.RunManifest, budgetExceeded bool, llmIdentity *jsonLLMIdentity, out io.Writer,
 	retryReport *llm.RetryReport, groups []agent.FileGroupInfo, analysis ...*analysisOutput) error {
-	publishedWarnings := warningsForOutput(warnings, manifest)
+	publishedWarnings := redactWarningsForOutput(warningsForOutput(warnings, manifest))
 	payload := jsonOutput{
 		Status:   "success",
 		LLM:      llmIdentity,
 		TraceID:  traceID,
-		Comments: comments,
+		Comments: model.RedactComments(comments),
 		Summary: &jsonSummary{
 			FilesReviewed:    filesReviewed,
 			Comments:         int64(len(comments)),
@@ -413,13 +512,14 @@ func outputJSONWithWarnings(comments []model.LlmComment, warnings []agent.AgentW
 			BudgetExceeded:   budgetExceeded,
 		},
 		Groups:         groups,
-		ProjectSummary: projectSummary,
+		ProjectSummary: redact.Text(projectSummary),
 		Resume:         resumeInfo,
 		SessionID:      sessionID,
 		Manifest:       manifest,
-		RetryReport:    retryReport,
+		RetryReport:    redactRetryReportForOutput(retryReport),
 	}
 	payload.ToolCalls = newJSONToolCalls(toolCalls, toolFailures)
+	payload.ToolCalls.FailureDetails = redactToolFailuresForOutput(payload.ToolCalls.FailureDetails)
 	if manifest != nil {
 		payload.Status = string(manifest.TerminalState)
 		payload.Message = manifestMessage(manifest, len(comments))
@@ -451,11 +551,12 @@ func outputJSONWithWarnings(comments []model.LlmComment, warnings []agent.AgentW
 	// coverage.failed[].classification == "budget".
 	if len(analysis) > 0 && analysis[0] != nil {
 		combined := analysis[0]
-		display := analysisMarkdownForDisplay(combined.Report.Markdown)
+		display := redact.Text(analysisMarkdownForDisplay(combined.Report.Markdown))
+		raw := redact.Text(combined.Report.Markdown)
 		payload.SchemaVersion = "ocr.review-with-analysis/v2"
 		payload.Analysis = &display
-		payload.AnalysisRaw = &combined.Report.Markdown
-		payload.AnalysisMeta = combined.Report
+		payload.AnalysisRaw = &raw
+		payload.AnalysisMeta = redactReportForOutput(combined.Report)
 		payload.ReviewStatus = combined.ReviewStatus
 		if manifest == nil && combined.ReviewStatus == string(session.StateFailed) {
 			payload.Status = combined.ReviewStatus
@@ -542,7 +643,7 @@ func outputRetryReportText(w io.Writer, rep *llm.RetryReport) {
 				fmt.Fprintf(w, "- ... and %d more\n", len(g.requests)-i)
 				break
 			}
-			fmt.Fprintf(w, "- %s: %s\n", sanitizeTerminal(r.FilePath), retryAttemptChain(r))
+			fmt.Fprintf(w, "- %s: %s\n", sanitizeTerminal(redact.Text(r.FilePath)), retryAttemptChain(r))
 		}
 	}
 
@@ -723,6 +824,8 @@ func outputJSONNoFiles(traceID string, llmIdentity *jsonLLMIdentity, out io.Writ
 func emitFailureUsage(ag ResultProvider, duration time.Duration, outputFormat string, llmIdentity *jsonLLMIdentity,
 	retryReport *llm.RetryReport) {
 	toolCallSummary := newJSONToolCalls(ag.ToolCalls(), ag.ToolFailures())
+	toolCallSummary.FailureDetails = redactToolFailuresForOutput(toolCallSummary.FailureDetails)
+	retryReport = redactRetryReportForOutput(retryReport)
 	toolTotal := toolCallSummary.Total
 	budgetExceeded := ag.BudgetExceeded()
 	if outputFormat == "json" {

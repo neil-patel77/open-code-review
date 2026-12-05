@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/alibaba/open-code-review/internal/model"
+	"github.com/alibaba/open-code-review/internal/redact"
 )
 
 // ManifestSchemaVersion identifies the versioned, machine-readable coverage
@@ -675,18 +675,6 @@ func (b *ManifestBuilder) transition(itemID string, to itemState, class FailureC
 // counted in runes so multibyte text is never cut mid-character.
 const maxReasonLen = 500
 
-var (
-	// urlUserinfoRe matches credentials embedded in a URL (scheme://user:pass@host).
-	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s:@]+(?::[^/\s@]+)?@`)
-	// bearerRe matches "Bearer <token>" / "Basic <token>" auth values.
-	bearerRe = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=\-]+`)
-	// secretAssignmentRe matches `key: value` / `key=value` where the key names a
-	// credential-like field, so the value can be redacted while the key is kept.
-	// The value alternation handles quoted values (with spaces) and bare tokens,
-	// so a quoted secret is not partially leaked.
-	secretAssignmentRe = regexp.MustCompile(`(?i)\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"']+)`)
-)
-
 // stripUnsafeChars removes control characters and Unicode line separators that
 // would let escape sequences (ANSI/ANSI-CSI) or line breaks survive into a
 // terminal renderer, and collapses horizontal/vertical whitespace to a single
@@ -734,11 +722,7 @@ func sanitizeReason(s string) string {
 	// only a defensive floor; callers still own context-aware redaction.
 	s = strings.ToValidUTF8(s, "�")
 	s = stripUnsafeChars(s)
-	// Within the redaction pass, strip "Bearer <tok>" before the assignment rule,
-	// so a token following "Authorization:" is removed rather than left behind.
-	s = urlUserinfoRe.ReplaceAllString(s, "${1}[REDACTED]@")
-	s = bearerRe.ReplaceAllString(s, "[REDACTED]")
-	s = secretAssignmentRe.ReplaceAllString(s, "${1}${2}[REDACTED]")
+	s = redact.Text(s)
 	if utf8.RuneCountInString(s) > maxReasonLen {
 		s = string([]rune(s)[:maxReasonLen]) + "…"
 	}

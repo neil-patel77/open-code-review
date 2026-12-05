@@ -22,7 +22,9 @@ import (
 var analysisCitationPattern = regexp.MustCompile(`[ \t]*\[\[obs-[0-9]+\]\](?:[ \t]*\[\[obs-[0-9]+\]\])*`)
 
 func outputAnalysisText(writer io.Writer, output *analysisOutput) {
-	report := output.Report
+	// Redact before rendering: this report quotes repository findings, provider
+	// errors and LLM prose, all of which can carry secrets or PII.
+	report := redactReportForOutput(output.Report)
 	fmt.Fprintln(writer, "\n──────── Analysis Report ────────")
 	oldSource, newSource := shortAnalysisRevision(report.Comparison.Old), shortAnalysisRevision(report.Comparison.Head)
 	if report.Comparison.BaseIsEmpty {

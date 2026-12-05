@@ -5,6 +5,7 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/alibaba/open-code-review/internal/llm"
 	"github.com/alibaba/open-code-review/internal/model"
 	"github.com/alibaba/open-code-review/internal/ocrhome"
+	"github.com/alibaba/open-code-review/internal/redact"
 )
 
 var sessionSubDir = "sessions"
@@ -163,13 +165,138 @@ func (jw *jsonlWriter) closeLockLocked() {
 }
 
 func (jw *jsonlWriter) writeRecordLocked(rec map[string]any) {
-	data, err := json.Marshal(rec)
+	data, err := marshalRedactedRecord(rec)
 	if err != nil {
 		fmt.Printf("[ocr session] failed to marshal record: %v\n", err)
 		return
 	}
 	jw.writer.Write(data)
 	jw.writer.WriteByte('\n')
+}
+
+// marshalRedactedRecord serializes a session record with secrets and PII masked
+// in every string value. Session files are written unconditionally and hold full
+// prompts, model responses and tool output, so this function is the disk exit
+// boundary.
+//
+// The record is re-encoded from its JSON token stream rather than decoded into a
+// generic map and marshalled again: the token walk preserves key order and
+// numeric formatting exactly, which keeps a persisted manifest byte-identical to
+// the same manifest on stdout. Decoding with UseNumber keeps large integers
+// (token counters) exact.
+func marshalRedactedRecord(rec map[string]any) ([]byte, error) {
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var buf bytes.Buffer
+	buf.Grow(len(raw))
+	if err := writeRedactedJSON(dec, &buf, ""); err != nil {
+		return nil, err
+	}
+	// Reject trailing content so a malformed stream cannot be truncated silently.
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("marshal session record: trailing JSON token: %v", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// writeRedactedJSON copies one JSON value from dec to buf, masking string
+// values. key is the enclosing object field name, so code-bearing fields use the
+// length-preserving mask.
+func writeRedactedJSON(dec *json.Decoder, buf *bytes.Buffer, key string) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch t := tok.(type) {
+	case json.Delim:
+		switch t {
+		case '{':
+			buf.WriteByte('{')
+			first := true
+			for dec.More() {
+				kt, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				k, ok := kt.(string)
+				if !ok {
+					return fmt.Errorf("marshal session record: object key is %T", kt)
+				}
+				if !first {
+					buf.WriteByte(',')
+				}
+				first = false
+				writeJSONString(buf, k)
+				buf.WriteByte(':')
+				if err := writeRedactedJSON(dec, buf, k); err != nil {
+					return err
+				}
+			}
+			if _, err := dec.Token(); err != nil { // closing '}'
+				return err
+			}
+			buf.WriteByte('}')
+		case '[':
+			buf.WriteByte('[')
+			first := true
+			for dec.More() {
+				if !first {
+					buf.WriteByte(',')
+				}
+				first = false
+				if err := writeRedactedJSON(dec, buf, key); err != nil {
+					return err
+				}
+			}
+			if _, err := dec.Token(); err != nil { // closing ']'
+				return err
+			}
+			buf.WriteByte(']')
+		default:
+			return fmt.Errorf("marshal session record: unexpected delimiter %q", t)
+		}
+	case string:
+		if isCodeField(key) {
+			writeJSONString(buf, redact.Code(t))
+		} else {
+			writeJSONString(buf, redact.Text(t))
+		}
+	case json.Number:
+		buf.WriteString(t.String())
+	case bool:
+		if t {
+			buf.WriteString("true")
+		} else {
+			buf.WriteString("false")
+		}
+	case nil:
+		buf.WriteString("null")
+	default:
+		return fmt.Errorf("marshal session record: unexpected token type %T", tok)
+	}
+	return nil
+}
+
+// writeJSONString appends s as a JSON string literal. json.Marshal of a string
+// cannot fail, so the error is unreachable and deliberately ignored.
+func writeJSONString(buf *bytes.Buffer, s string) {
+	b, _ := json.Marshal(s)
+	buf.Write(b)
+}
+
+// isCodeField reports whether a session field holds source code. Those use the
+// length-preserving mask so a resumed suggestion or SARIF fix keeps its shape.
+func isCodeField(key string) bool {
+	switch key {
+	case "suggestion_code", "existing_code":
+		return true
+	default:
+		return false
+	}
 }
 
 // WriteSessionStart writes the initial session_start record.
@@ -449,7 +576,7 @@ func (jw *jsonlWriter) WriteSessionEnd(duration time.Duration, filesReviewed []s
 
 	// Marshal explicitly (not via writeRecordLocked) so a marshal failure on the
 	// final record is reported rather than swallowed.
-	data, err := json.Marshal(rec)
+	data, err := marshalRedactedRecord(rec)
 	if err != nil {
 		if jw.writer != nil {
 			jw.writer.Flush()
