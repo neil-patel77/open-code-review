@@ -296,13 +296,13 @@ func writeJSONString(buf *bytes.Buffer, s string) {
 	buf.Write(b)
 }
 
-var credentialFieldRe = regexp.MustCompile(`(?i)^(password|passwd|secret|api_?key|access_?token|refresh_?token|client_?secret|private_?key|authorization)$`)
+var credentialFieldRe = regexp.MustCompile(`(?i)(password|passwd|secret|api_?key|access_?token|refresh_?token|client_?secret|private_?key|authorization|^token)$`)
 
 // isIdentifierField reports whether a field names a file or ref. Resume matches
 // these exactly, so only unmistakable credentials are masked in them.
 func isIdentifierField(key string) bool {
 	switch key {
-	case "filePath", "file_path", "path", "old_path", "new_path", "paths", "scanPaths", "cwd", "repoDir",
+	case "filePath", "file_path", "path", "old_path", "new_path", "oldPath", "newPath", "paths", "scanPaths", "cwd", "repoDir",
 		"repository", "gitBranch", "diffFrom", "diffTo", "diffCommit", "requested_from", "requested_head":
 		return true
 	}

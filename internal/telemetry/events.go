@@ -21,6 +21,12 @@ import (
 
 // Event emits a structured event as a span with immediate end.
 func Event(ctx context.Context, name string, attrs ...attribute.KeyValue) {
+	attrs = append([]attribute.KeyValue(nil), attrs...) // never mutate the caller's slice
+	for i, kv := range attrs {
+		if kv.Value.Type() == attribute.STRING {
+			attrs[i] = attribute.String(string(kv.Key), redact.Text(kv.Value.AsString()))
+		}
+	}
 	if !IsEnabled() || ctx == nil {
 		return
 	}

@@ -81,16 +81,20 @@ const assignKey = `\b([A-Za-z0-9_.\-]*(?:` + keyWords + `)(?:(?:[_-]?access)?[_-
 
 var (
 	alnumRe     = regexp.MustCompile(`[A-Za-z0-9]`)
-	lowerWordRe = regexp.MustCompile(`^[a-z]+[,;]?$`)
-	portPathRe  = regexp.MustCompile(`^[^:/@]*:[0-9]+/`)
+	lowerWordRe = regexp.MustCompile(`^[a-z]+$`)
+	portPathRe  = regexp.MustCompile(`^(?:localhost|[\w\-]*\.[\w.\-]*):[0-9]+/`)
 	fileExtRe   = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|svg|webp|ico|zip|tgz|gz|tar|sh|service|timer|socket|js|ts|css|json|ya?ml|md|go|py)$`)
-	envLineRe   = regexp.MustCompile(`(?m)^([+\- ]?[ \t]*(?:export[ \t]+|-[ \t]+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|_PASS|PWD|SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|ENCRYPTION_KEY)=)([^\s"'$(){}\[\]*]+)([ \t\r]*)$`)
-	yamlLineRe  = regexp.MustCompile(`(?mi)^([+\- ]?[ \t]*[\w\-]*(?:password[_-]?hash|password|passwd|secret|api[_-]?key|token|pwd)(?:[_\-][\w\-]*)?:[ \t]+)([^\s"'$(){}\[\]|>&*.,;]+)([ \t\r]*(?:#.*)?)$`)
+	envLineRe   = regexp.MustCompile(`(?mi)^([+\- ]?[ \t]*(?:export[ \t]+|-[ \t]+)?([A-Z0-9_]*(?:PASSWORD|PASSWD|_PASS|PWD|SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|ENCRYPTION_KEY))[ \t]*=[ \t]*)([^\s"'` + "`" + `$(){}\[\]*,;.=]+)([ \t\r]*(?:#.*)?)$`)
+	yamlLineRe  = regexp.MustCompile(`(?mi)^([+\- ]?[ \t]*([\w\-]*(?:password|passwd|secret|api[_-]?key|token|pwd)[\w\-]*):[ \t]+)([^\s"'` + "`" + `$(){}\[\]|>&*.,;]+)([ \t\r]*(?:#.*)?)$`)
+	// benignKeyRe names settings that mention a credential but do not hold one.
+	benignKeyRe = regexp.MustCompile(`(?i)(?:^max[_-]|[_-](?:ttl|length|len|header|min|max|expiry|timeout|file|path|url|name|type)$)`)
+	typeWordRe  = regexp.MustCompile(`^(?:string|str|String|int|bool|boolean|bytes|none|None|nil|null|undefined|true|false|[A-Z][a-z]+(?:[A-Z][a-z]+)*)$`)
+	uuidRe      = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 	// privateKeyRe matches a PEM private key block, including its body.
 	privateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	// urlUserinfoRe matches credentials embedded in a URL (scheme://user:pass@host).
 	// Group 1 is the scheme, which is preserved.
-	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)(?:[^/\s:@"']*:[^\s@"']+|[^/\s:@"']+)@`)
+	urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)(?:[^/\s:@]+(?::[^/\s@]+)?|[^/\s:@"']*:[^\s@"']+)@`)
 	// authHeaderRe matches "Authorization: Bearer <token>" or "Authorization: Basic <token>"
 	// unconditionally so short tokens are not split by broadAssignRe into
 	// "Authorization: [REDACTED] <token>".
@@ -103,10 +107,10 @@ var (
 	// tokenPrefixRe matches well-known credential formats by prefix.
 	tokenPrefixRe = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{35}|sk-(?:ant-|proj-)?[A-Za-z0-9\-_]{20,}|sk_live_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_\-]{20,}|npm_[A-Za-z0-9]{36}|eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+)\b`)
 	// broadAssignRe matches "key = value" with a bare or quoted value (log lines).
-	broadAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s"']+)`)
+	broadAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|` + "`[^`\\n]*`" + `|[^\s"']+)`)
 	// quotedAssignRe matches "key = \"value\"" (source code), so ordinary Go
 	// assignments such as `apiKey := os.Getenv("X")` are not misread.
-	quotedAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')`)
+	quotedAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|` + "`[^`\\n]*`" + `)`)
 	// emailRe matches an email address.
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	// ssnRe matches a US Social Security number.
@@ -146,7 +150,9 @@ func scrub(s string, m masker, code bool) string {
 		assignRe = quotedAssignRe
 	}
 	s = replaceSub(assignRe, s, func(subs []string) string {
-		if !worthMasking(subs[1], subs[2], subs[3]) {
+		// Logs and messages hide whatever follows a credential name. Only source
+		// code is treated gently, where masking would damage a suggestion.
+		if (code && !worthMaskingInCode(subs[1], subs[2], subs[3])) || typeWordRe.MatchString(subs[3]) && !code && strings.ToLower(subs[3]) == subs[3] {
 			return subs[0]
 		}
 		return subs[1] + subs[2] + maskValue(subs[3], m)
@@ -154,33 +160,50 @@ func scrub(s string, m masker, code bool) string {
 	if code {
 		// Configuration files write secrets without quotes. Only whole lines in
 		// env or YAML shape are matched, so source expressions are left alone.
-		s = replaceSub(envLineRe, s, func(subs []string) string {
-			return subs[1] + m("secret", subs[2]) + subs[3]
-		})
-		s = replaceSub(yamlLineRe, s, func(subs []string) string {
-			if !strings.ContainsAny(subs[2], "0123456789") {
-				return subs[0]
-			}
-			return subs[1] + m("secret", subs[2]) + subs[3]
-		})
+		for _, re := range []*regexp.Regexp{envLineRe, yamlLineRe} {
+			s = replaceSub(re, s, func(subs []string) string {
+				key, value := subs[2], subs[3]
+				if benignKeyRe.MatchString(key) || typeWordRe.MatchString(value) || strings.EqualFold(key, value) {
+					return subs[0]
+				}
+				return subs[1] + m("secret", value) + subs[4]
+			})
+		}
 	}
 	s = replaceSub(emailRe, s, func(subs []string) string {
 		if strings.HasPrefix(strings.ToLower(subs[0]), "git@") { // scp-style git remote, not PII
 			return subs[0]
 		}
-		if fileExtRe.MatchString(subs[0]) { // logo@2x.png, getty@tty1.service
+		domain := subs[0][strings.LastIndexByte(subs[0], '@')+1:]
+		if fileExtRe.MatchString(subs[0]) && strings.ContainsAny(domain, "0123456789") { // logo@2x.png, getty@tty1.service
 			return subs[0]
 		}
 		return m("email", subs[0])
 	})
 	s = replaceSub(ssnRe, s, func(subs []string) string { return m("ssn", subs[0]) })
-	s = replaceSub(cardRe, s, func(subs []string) string {
-		if !luhnValid(digitsOnly(subs[0])) {
-			return subs[0]
-		}
-		return m("card", subs[0])
+	s = outsideUUIDs(s, func(part string) string {
+		return replaceSub(cardRe, part, func(subs []string) string {
+			if !luhnValid(digitsOnly(subs[0])) {
+				return subs[0]
+			}
+			return m("card", subs[0])
+		})
 	})
 	return s
+}
+
+// outsideUUIDs applies fn to the text between UUIDs, whose digit groups would
+// otherwise sometimes look like a card number.
+func outsideUUIDs(s string, fn func(string) string) string {
+	var b strings.Builder
+	last := 0
+	for _, span := range uuidRe.FindAllStringIndex(s, -1) {
+		b.WriteString(fn(s[last:span[0]]))
+		b.WriteString(s[span[0]:span[1]])
+		last = span[1]
+	}
+	b.WriteString(fn(s[last:]))
+	return b.String()
 }
 
 // Identifier masks only unmistakable credentials. It is for paths, branch names
@@ -208,21 +231,17 @@ func Printf(format string, args ...any) { fmt.Fprintf(Writer(os.Stdout), format,
 // Println is fmt.Println through the mask.
 func Println(args ...any) { fmt.Fprintln(Writer(os.Stdout), args...) }
 
-// worthMasking filters out matches that are ordinary code or prose: masking
-// those damages review text and withholds good suggestions.
-func worthMasking(key, sep, value string) bool {
-	quoted := strings.HasPrefix(value, `"`) || strings.HasPrefix(value, "'") || strings.HasPrefix(value, `\`)
-	inner := strings.Trim(value, `\"'`)
-	if strings.Contains(sep, "==") || strings.Contains(sep, "!=") {
-		return looksLikeCredential(inner)
+// worthMaskingInCode filters out source expressions that are not secrets.
+func worthMaskingInCode(key, sep, value string) bool {
+	inner := strings.Trim(value, "\\\"'`")
+	if !alnumRe.MatchString(inner) { // "", "{", "}"
+		return false
 	}
-	if quoted {
-		if len(inner) < 4 || !alnumRe.MatchString(inner) {
-			return false
-		}
-		return !(strings.HasSuffix(strings.ToLower(key), "token") && lowerWordRe.MatchString(inner))
+	if strings.HasSuffix(strings.ToLower(key), "token") && lowerWordRe.MatchString(inner) {
+		return false // Token: "ident"
 	}
-	return !strings.Contains(inner, "(") && !lowerWordRe.MatchString(inner)
+	comparison := strings.Contains(sep, "==") || strings.Contains(sep, "!=")
+	return !comparison || len(inner) >= 4 // token != "EOF"
 }
 
 // maskValue masks an assignment value while keeping any enclosing quotes so
@@ -237,7 +256,7 @@ func maskValue(value string, m masker) string {
 	}
 	if len(value) >= 2 {
 		q := value[0]
-		if (q == '"' || q == '\'') && value[len(value)-1] == q {
+		if (q == '"' || q == '\'' || q == '`') && value[len(value)-1] == q {
 			return string(q) + m("secret", value[1:len(value)-1]) + string(q)
 		}
 	}

@@ -81,12 +81,14 @@ API keys are never hardcoded in the binary. They may be supplied at runtime from
 
 Repository content (diffs, full-file scans, model prompts and responses, tool output) can contain credentials or personal data. `internal/redact` masks **common patterns** on these paths: terminal, JSON and SARIF output, progress and error messages, session JSONL files (and the HTML export built from them), the analysis report, and telemetry error text and string attributes.
 
+Logs and messages are masked more aggressively than source code, where over-masking would damage suggestions. Some progress, error and telemetry call sites are not routed through the mask.
+
 This reduces exposure. It is not a guarantee, and must not be relied on to keep secrets out of anything:
 
 - Matching is by pattern. Secrets with no recognisable name, prefix or shape pass through.
 - Requests to the LLM provider are not masked.
 - Not masked: the opt-in raw LLM log, analysis `observations.jsonl`, comment `path`, `category` and `severity`, and output from configuration commands.
-- File paths and git refs are masked only for URL credentials and known token prefixes, so that resume keeps working.
+- In session files, file paths and git refs are masked only for URL credentials and known token prefixes, so that resume keeps working.
 - A suggested fix that would need masking is withheld rather than altered.
 
 Masking is deterministic, so SARIF fingerprints do not change between runs for the same input. Code fields are masked one `*` per character.
