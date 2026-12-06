@@ -115,8 +115,10 @@ var (
 	// assignments such as `apiKey := os.Getenv("X")` are not misread.
 	quotedAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|` + "`[^`\\n]*`" + `)`)
 	// phraseRe finds a credential introduced in a sentence: "the credential is X",
-	// "sets the API key to X", "api key = X". Group 1 is the value.
-	phraseRe = regexp.MustCompile("(?i)\\b(?:credentials?|passwords?|passwd|passphrase|passcode|secrets?|tokens?|api[ _-]?keys?|access[ _-]?keys?|private[ _-]?keys?|keys?)\\b(?:[ \\t]+[A-Za-z]+){0,3}?[ \\t]*(?:\\bis\\b|\\bare\\b|\\bwas\\b|\\bto\\b|\\bof\\b|=|:)[ \\t]*[\"'`]?([^\\s\"'`,;)\\]]{8,})")
+	// "sets the API key to X", "api key = X". The verb must follow the noun
+	// directly, and only singular credential nouns count; looser phrasing is a
+	// documented miss because it also masks ordinary identifiers. Group 1 is the value.
+	phraseRe = regexp.MustCompile("(?i)\\b(?:credential|password|passwd|passphrase|passcode|secret|token|api[ _-]?key|access[ _-]?key|private[ _-]?key)\\b[ \\t]*(?:\\bis\\b|\\bwas\\b|\\bto\\b|\\bof\\b|=|:)[ \\t]*[\"'`]?([^\\s\"'`,;)\\]]{8,})")
 	// cookieRe matches a Cookie or Set-Cookie header line. Group 1 is the header
 	// name, group 2 the rest of the line.
 	cookieRe     = regexp.MustCompile(`(?im)((?:^|[\s"'])(?:set-)?cookie[ \t]*:[ \t]*)([^\r\n]*)`)
@@ -212,10 +214,13 @@ func scrub(s string, m masker, code bool) string {
 	return s
 }
 
-// maskFreeText masks credentials that a name next to the value would not reveal:
-// ones introduced by a sentence, a header, or a command line. Those that depend
-// on judging a bare word (a sentence, a loose "key=") apply to messages only.
+// maskFreeText masks credentials that a name next to the value would not reveal,
+// in messages only (not in source snippets): ones introduced by a sentence, a header,
+// or a command line.
 func maskFreeText(s string, m masker, code bool) string {
+	if code {
+		return s // in source, "--password" or "-u" is just text and the next word is not a value
+	}
 	s = replaceSub(curlUserRe, s, func(subs []string) string {
 		if strings.HasPrefix(subs[3], "[REDACTED") {
 			return subs[0]
@@ -228,9 +233,6 @@ func maskFreeText(s string, m masker, code bool) string {
 		}
 		return subs[1] + subs[2] + m("secret", subs[3])
 	})
-	if code {
-		return s
-	}
 	s = replaceSub(cookieRe, s, func(subs []string) string {
 		return subs[1] + replaceSub(cookiePairRe, subs[2], func(pair []string) string {
 			if cookieAttrs[strings.ToLower(pair[1])] || pair[2] == "" || strings.HasPrefix(pair[2], "[REDACTED") {
@@ -249,11 +251,15 @@ func maskFreeText(s string, m masker, code bool) string {
 	})
 	return replaceSub(looseKeyRe, s, func(subs []string) string {
 		inner := strings.Trim(subs[3], `"'`)
-		if strings.HasPrefix(inner, "[REDACTED") || !strongCredential(inner) {
-			return subs[0]
+		if strings.HasPrefix(inner, "[REDACTED") || !strongCredential(inner) || allDigits(inner) {
+			return subs[0] // a bare number under a generic name such as "value" is not treated as a secret
 		}
 		return subs[1] + subs[2] + maskValue(subs[3], m)
 	})
+}
+
+func allDigits(t string) bool {
+	return t != "" && strings.Trim(t, "0123456789") == ""
 }
 
 // strongCredential is stricter than looksLikeCredential, for judging a word that

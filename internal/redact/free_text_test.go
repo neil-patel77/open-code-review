@@ -15,6 +15,53 @@ import (
 // Every value in this file is synthetic.
 const synthVal = "Synth777XQ9SecretValue"
 
+// The nine inputs QA reported as leaking on bd1b363. Narrowing the prose rule
+// must keep every one of them masked.
+func TestQANineLeakCasesStayMasked(t *testing.T) {
+	for _, in := range []string{
+		"The config sets the credential to " + synthVal + " in plaintext. Rotate it.",
+		"The credential is " + synthVal + " in plaintext.",
+		"Cookie: session=" + synthVal,
+		"Set-Cookie: sid=" + synthVal + "; Path=/",
+		"curl -u admin:" + synthVal + " https://example.test/x",
+		"mysqldump --password " + synthVal,
+		"ssl_key: " + synthVal,
+		"key=" + synthVal,
+		"value=" + synthVal,
+	} {
+		if got := Text(in); strings.Contains(got, synthVal) {
+			t.Errorf("Text(%q) leaked: %q", in, got)
+		}
+	}
+}
+
+// Card 239 F5: ordinary identifiers and numbers in prose must not be masked.
+func TestProseIdentifiersAreNotMasked(t *testing.T) {
+	for _, in := range []string{
+		"The API key name is API_KEY_PROD",
+		"The key to ja_JP_JP_u_ca_japanese is built at runtime",
+		"Value: 12345678", "value=12345678", "The locale id is en_US_POSIX_variant at runtime",
+		"the token for the lexer is TokenKindIdentifier",
+	} {
+		if got := Text(in); got != in {
+			t.Errorf("Text(%q) = %q", in, got)
+		}
+	}
+}
+
+// Card 239 SecOps (required): CLI flags are masked in messages only. In source
+// code a flag is just text, and the next word is not a value.
+func TestCodeLeavesCommandLineFlagsAlone(t *testing.T) {
+	for _, in := range []string{
+		"// use --password to log in", "run with --password FILE", "--token is required here",
+		"curl -u admin:" + synthVal + " https://example.test/x",
+	} {
+		if got := Code(in); got != in {
+			t.Errorf("Code(%q) = %q", in, got)
+		}
+	}
+}
+
 // Card 239 F1: a credential named in prose, or under a key the keyword list
 // does not know, must be masked by what introduces it.
 func TestFreeTextCredentialsAreMasked(t *testing.T) {
@@ -78,6 +125,9 @@ func TestKnownUnmaskedShapes(t *testing.T) {
 		"value before its noun":  synthVal + " is the password",
 		"value with no context":  "The string " + synthVal + " appears in the diff.",
 		"split across two lines": "the password\nis " + synthVal,
+		"noun and value apart":   "the credential for admin is " + synthVal,
+		"parenthesised verb":     "The credential (is " + synthVal + ")",
+		"plural noun":            "credentials: " + synthVal,
 	} {
 		if got := Text(in); got != in {
 			t.Errorf("%s: now masked (%q); move it to the masked list and update the docs", name, got)
