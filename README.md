@@ -205,6 +205,10 @@ ocr delegate preview
 ocr delegate rule src/main.go src/handler.go
 ```
 
+## Privacy and masking
+
+Reviews send your code to the LLM provider you configure, **unmasked**. Review output, session files and telemetry are masked on a best-effort basis for common credential and personal-data patterns. This is not a guarantee: some secrets get through, session files hold full prompts and responses, and `OCR_RAW_LOGGING=1` writes unmasked bodies to disk. See [ASSURANCE_CASE.md](ASSURANCE_CASE.md#review-content-at-rest-and-on-display) for what is and is not covered.
+
 ## Documentation
 
 Full documentation lives at **[open-codereview.ai/docs](https://open-codereview.ai/docs)**:

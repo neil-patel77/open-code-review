@@ -65,7 +65,7 @@ OCR is a CLI tool that:
 | T5 | Man-in-the-middle on API communication | 2 | Go's `net/http` enforces TLS 1.2+ with full certificate verification by default; `InsecureSkipVerify` is never set |
 | T6 | Malicious LLM response | 2 | JSON schema validation on response structure; line number bounds checking against actual diff ranges |
 | T7 | Dependency vulnerabilities | All | `govulncheck` runs in CI; Dependabot monitors for updates; `go.sum` provides integrity verification |
-| T8 | Secrets or PII in review output, session files, or telemetry | 1, 3 | **Partial.** `internal/redact` masks common credential and PII patterns on the main output paths. It does not catch every secret, and the LLM request is not masked |
+| T8 | Secrets or PII in review output, session files, or telemetry | 1, 3 | **Partial, best effort.** `internal/redact` masks credential and PII *shapes* it recognises on the main output paths. It does not catch every secret, the request sent to the LLM provider is not masked, and a session file is **not** a sanitised copy of the review. See "Review content at rest and on display" |
 
 ### Credential sources
 
@@ -79,19 +79,43 @@ API keys are never hardcoded in the binary. They may be supplied at runtime from
 
 ### Review content at rest and on display
 
-Repository content (diffs, full-file scans, model prompts and responses, tool output) can contain credentials or personal data. `internal/redact` masks **common patterns** on these paths: terminal, JSON and SARIF output, progress and error messages, session JSONL files (and the HTML export built from them), the analysis report, and telemetry error text and string attributes.
+Repository content (diffs, full-file scans, model prompts and responses, tool output) can contain credentials or personal data. `internal/redact` masks the shapes it recognises on these paths: terminal, JSON and SARIF output, progress and error messages, session JSONL files (and the HTML export built from them), the analysis report, and telemetry error text and string attributes.
 
-Logs and messages are masked more aggressively than source code, where over-masking would damage suggestions. In source snippets, unquoted values are masked only in env-file lines (capital names, no spaces around `=`) and YAML-style lines, so an unquoted `password = value` in code is left as written. Some progress, error and telemetry call sites are not routed through the mask.
+**This is a masking floor, not a security boundary.** Do not rely on it to keep secrets out of anything.
 
-This reduces exposure. It is not a guarantee, and must not be relied on to keep secrets out of anything:
+#### What is masked
 
-- Matching is by pattern. Secrets with no recognisable name, prefix or shape pass through.
-- Requests to the LLM provider are not masked.
-- Not masked: the opt-in raw LLM log, analysis `observations.jsonl`, comment `path`, `category` and `severity`, and output from configuration commands.
+- Values next to a credential name (`password: x`, `DB_PASSWORD=x`, `client_secret`), URL credentials, `Authorization`/`Bearer`/`Basic` values, `Cookie` and `Set-Cookie` values, `curl -u user:pass`, and flags such as `--password x`.
+- Well-known token formats (GitHub, GitLab, Slack, AWS, Google, Stripe-style, npm, JWT) and PEM private keys.
+- A value introduced in a sentence by a credential noun, such as "the credential is <value>" or "api key = <value>", when the value has a credential's shape (a digit, a typical symbol, or several capitals).
+- Email addresses, US SSNs and Luhn-valid card numbers.
+- In session files, the arguments of tool calls are decoded and masked field by field at every depth.
+
+Logs and messages are masked more aggressively than source code, where over-masking would damage suggestions. In source snippets, unquoted values are masked only in env-file lines (capital names, no spaces around `=`) and YAML-style lines, so an unquoted `password = value` in code is left as written.
+
+#### What is not masked
+
+- **The request sent to the LLM provider.** The model sees the real code, so source and prompts, including any secret in the diff, go to the provider unmasked.
+- **A session file.** It stores the full prompts, model responses and tool output. It is masked only for the shapes above, so any credential the model repeats without one of those cues is on disk in clear. Treat session files, and the HTML export built from them, as sensitive.
+- **Raw LLM logging (`OCR_RAW_LOGGING=1`).** It writes the unmasked request and response bodies to `raw/*.jsonl` (files `0600`, directory `0700`; headers are redacted, bodies are not). Do not enable it on a machine whose disk is shared or backed up.
+- The analysis `observations.jsonl`, comment `path`, `category` and `severity`, and output from configuration commands.
+- Some progress, error and telemetry call sites are not routed through the mask. `OCR_CONTENT_LOGGING` has no consumer today; if it is wired up it must go through `redact`.
+
+#### Known misses (measured, and recorded as expected-unmasked in `internal/redact/free_text_test.go`)
+
+- Azure SAS signatures (`?sig=...`) and Hugging Face tokens (`hf_...`), which have no name or prefix the masker knows.
+- A bracketed key (`cfg["api_key"] = "..."`), and a key written with look-alike Unicode letters.
+- A value that comes before its noun ("<value> is the password"), or that appears with no context at all.
+- High-entropy strings of any kind that are not introduced by one of the cues above.
+
+#### Properties of the mask
+
+- It is one-way: no original is kept and nothing can be un-masked.
+- It still reveals things. Prose keeps a type marker (`[REDACTED:secret]`), and **code fields keep their length** (one `*` per character, so SARIF regions and diff alignment stay valid). A masked 6-character code is therefore visibly 6 characters.
+- A suggested fix that would need masking is withheld instead of altered, with a note in the comment.
 - In session files, file paths and git refs are masked only for URL credentials and known token prefixes, so that resume keeps working.
-- A suggested fix that would need masking is withheld rather than altered.
-
-Masking is deterministic, so SARIF fingerprints do not change between runs for the same input. Code fields are masked one `*` per character.
+- Masking is deterministic, so SARIF fingerprints do not change between runs for the same input.
+- The terminal and progress writer masks each write on its own, so a value split across two writes is not seen whole. No emitter in the CLI does this today.
 
 ## Secure Design Principles
 
