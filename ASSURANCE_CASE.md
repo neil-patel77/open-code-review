@@ -85,9 +85,10 @@ Repository content (diffs, full-file scans, model prompts and responses, tool ou
 
 #### What is masked
 
-- Values next to a credential name (`password: x`, `DB_PASSWORD=x`, `client_secret`), URL credentials, `Authorization`/`Bearer`/`Basic` values, `Cookie` and `Set-Cookie` values, `curl -u user:pass`, and flags such as `--password x`.
+- Values next to a credential name (`password: x`, `DB_PASSWORD=x`, `client_secret`), URL credentials, and `Authorization`/`Bearer`/`Basic` values.
+- In messages only (not in source snippets): `Cookie` and `Set-Cookie` values, `curl -u user:pass`, and flags such as `--password x`. In source a flag is just text, so `// use --password to log in` is left alone, and a `curl -u` line in a snippet is not masked.
 - Well-known token formats (GitHub, GitLab, Slack, AWS, Google, Stripe-style, npm, JWT) and PEM private keys.
-- A value introduced in a sentence by a credential noun, such as "the credential is <value>" or "api key = <value>", when the value has a credential's shape (a digit, a typical symbol, or several capitals).
+- A value introduced in a sentence, in messages only. The singular noun (credential, password, secret, token, API key, access key, private key) must be followed directly by `is`, `was`, `to`, `of`, `=` or `:`, as in "the credential is <value>" or "api key = <value>", and the value must have a credential's shape (a digit, a typical symbol, or several capitals).
 - Email addresses, US SSNs and Luhn-valid card numbers.
 - In session files, the arguments of tool calls are decoded and masked field by field at every depth.
 
@@ -106,7 +107,10 @@ Logs and messages are masked more aggressively than source code, where over-mask
 - Azure SAS signatures (`?sig=...`) and Hugging Face tokens (`hf_...`), which have no name or prefix the masker knows.
 - A bracketed key (`cfg["api_key"] = "..."`), and a key written with look-alike Unicode letters.
 - A value that comes before its noun ("<value> is the password"), or that appears with no context at all.
+- A noun and its value with other words between them ("the credential for admin is <value>"), a plural noun ("credentials: <value>"), a verb in parentheses ("The credential (is <value>)"), and a number under a generic name such as `value` or `key`.
 - High-entropy strings of any kind that are not introduced by one of the cues above.
+
+**Over-masking cost.** A value introduced by one of the cues must look like a credential, so an ordinary identifier with a digit, a symbol or several capitals in that exact position ("the token is <CamelCaseIdentifier>") can be masked in a message too. Narrowing the rule removed the cases found in review, but it cannot remove all of them.
 
 #### Properties of the mask
 
