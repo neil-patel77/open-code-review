@@ -114,6 +114,22 @@ var (
 	// quotedAssignRe matches "key = \"value\"" (source code), so ordinary Go
 	// assignments such as `apiKey := os.Getenv("X")` are not misread.
 	quotedAssignRe = regexp.MustCompile(`(?i)` + assignKey + `(` + escapedQuoted + `|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|` + "`[^`\\n]*`" + `)`)
+	// phraseRe finds a credential introduced in a sentence: "the credential is X",
+	// "sets the API key to X", "api key = X". Group 1 is the value.
+	phraseRe = regexp.MustCompile("(?i)\\b(?:credentials?|passwords?|passwd|passphrase|passcode|secrets?|tokens?|api[ _-]?keys?|access[ _-]?keys?|private[ _-]?keys?|keys?)\\b(?:[ \\t]+[A-Za-z]+){0,3}?[ \\t]*(?:\\bis\\b|\\bare\\b|\\bwas\\b|\\bto\\b|\\bof\\b|=|:)[ \\t]*[\"'`]?([^\\s\"'`,;)\\]]{8,})")
+	// cookieRe matches a Cookie or Set-Cookie header line. Group 1 is the header
+	// name, group 2 the rest of the line.
+	cookieRe     = regexp.MustCompile(`(?im)((?:^|[\s"'])(?:set-)?cookie[ \t]*:[ \t]*)([^\r\n]*)`)
+	cookiePairRe = regexp.MustCompile(`([A-Za-z0-9_.\-]+)=([^;\s"']*)`)
+	// curlUserRe matches "-u user:password" and "--user user:password".
+	curlUserRe = regexp.MustCompile(`(?i)(\s(?:-u|--user)(?:=|[ \t]+)["']?)([^\s:"']+:)([^\s"']+)`)
+	// secretFlagRe matches a command-line flag followed by its value, such as
+	// "--password hunter2". A flag whose name continues ("--password-file") is not matched.
+	secretFlagRe = regexp.MustCompile(`(?i)(\s--?(?:password|passwd|passphrase|pass|token|secret|api[-_]?key|access[-_]?key|private[-_]?key|auth[-_]?token)[ \t]+)(["']?)([^\s"'\-][^\s"']*)`)
+	// looseKeyRe matches settings named "key" or "value", alone or as the last
+	// part of a name (ssl_key). They only count when the value looks like a credential.
+	looseKeyRe  = regexp.MustCompile(`(?i)\b((?:[A-Za-z0-9]+[_.\-])*(?:key|value))\b(\s*(?:=|:)\s*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s"']+)`)
+	cookieAttrs = map[string]bool{"path": true, "domain": true, "expires": true, "max-age": true, "secure": true, "httponly": true, "samesite": true, "priority": true, "partitioned": true}
 	// emailRe matches an email address.
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	// ssnRe matches a US Social Security number.
@@ -173,6 +189,7 @@ func scrub(s string, m masker, code bool) string {
 			})
 		}
 	}
+	s = maskFreeText(s, m, code)
 	s = replaceSub(emailRe, s, func(subs []string) string {
 		if strings.HasPrefix(strings.ToLower(subs[0]), "git@") { // scp-style git remote, not PII
 			return subs[0]
@@ -193,6 +210,70 @@ func scrub(s string, m masker, code bool) string {
 		})
 	})
 	return s
+}
+
+// maskFreeText masks credentials that a name next to the value would not reveal:
+// ones introduced by a sentence, a header, or a command line. Those that depend
+// on judging a bare word (a sentence, a loose "key=") apply to messages only.
+func maskFreeText(s string, m masker, code bool) string {
+	s = replaceSub(curlUserRe, s, func(subs []string) string {
+		if strings.HasPrefix(subs[3], "[REDACTED") {
+			return subs[0]
+		}
+		return subs[1] + subs[2] + m("secret", subs[3])
+	})
+	s = replaceSub(secretFlagRe, s, func(subs []string) string {
+		if strings.HasPrefix(subs[3], "[REDACTED") {
+			return subs[0]
+		}
+		return subs[1] + subs[2] + m("secret", subs[3])
+	})
+	if code {
+		return s
+	}
+	s = replaceSub(cookieRe, s, func(subs []string) string {
+		return subs[1] + replaceSub(cookiePairRe, subs[2], func(pair []string) string {
+			if cookieAttrs[strings.ToLower(pair[1])] || pair[2] == "" || strings.HasPrefix(pair[2], "[REDACTED") {
+				return pair[0]
+			}
+			return pair[1] + "=" + m("secret", pair[2])
+		})
+	})
+	s = replaceSub(phraseRe, s, func(subs []string) string {
+		value := strings.TrimRight(subs[1], ".!?:")
+		if strings.HasPrefix(value, "[REDACTED") || !strongCredential(value) {
+			return subs[0]
+		}
+		head := subs[0][:len(subs[0])-len(subs[1])]
+		return head + m("secret", value) + subs[1][len(value):]
+	})
+	return replaceSub(looseKeyRe, s, func(subs []string) string {
+		inner := strings.Trim(subs[3], `"'`)
+		if strings.HasPrefix(inner, "[REDACTED") || !strongCredential(inner) {
+			return subs[0]
+		}
+		return subs[1] + subs[2] + maskValue(subs[3], m)
+	})
+}
+
+// strongCredential is stricter than looksLikeCredential, for judging a word that
+// only a sentence says is a credential: it needs a digit, a typical symbol, or
+// several capitals, so an ordinary word such as "Authentication" is not masked.
+func strongCredential(t string) bool {
+	t = strings.TrimRight(t, ".,!?:;")
+	if utf8.RuneCountInString(t) < 8 {
+		return false
+	}
+	upper := 0
+	for _, r := range t {
+		switch {
+		case r >= '0' && r <= '9', strings.ContainsRune("!@#$%^&*+/=~", r):
+			return true
+		case r >= 'A' && r <= 'Z':
+			upper++
+		}
+	}
+	return upper >= 2
 }
 
 // outsideUUIDs applies fn to the text between UUIDs, whose digit groups would

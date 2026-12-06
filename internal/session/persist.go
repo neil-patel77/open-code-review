@@ -261,6 +261,12 @@ func writeRedactedJSON(dec *json.Decoder, buf *bytes.Buffer, key string) error {
 			return fmt.Errorf("marshal session record: unexpected delimiter %q", t)
 		}
 	case string:
+		if key == "arguments" {
+			if nested, ok := redactNestedJSON(t); ok {
+				writeJSONString(buf, nested)
+				return nil
+			}
+		}
 		switch {
 		case isIdentifierField(key):
 			writeJSONString(buf, redact.Identifier(t))
@@ -636,4 +642,21 @@ func (jw *jsonlWriter) flushAndClose() {
 		jw.file.Close()
 	}
 	jw.closeLockLocked()
+}
+
+// redactNestedJSON masks a JSON document that is stored as a string, such as the
+// arguments of a tool call, field by field at every depth. It reports false when
+// the string is not a single JSON object or array, so the caller masks it as text.
+func redactNestedJSON(text string) (string, bool) {
+	trimmed := strings.TrimSpace(text)
+	if len(trimmed) < 2 || (trimmed[0] != '{' && trimmed[0] != '[') || !json.Valid([]byte(trimmed)) {
+		return "", false
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var out bytes.Buffer
+	if err := writeRedactedJSON(dec, &out, ""); err != nil {
+		return "", false
+	}
+	return out.String(), true
 }
